@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telebotdrive"
+version = "1.0.0"
+description = "Cross-platform virtual drive backed by a Telegram Bot (Bot API only) with WebDAV mounting"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "TeleBotDrive contributors" }]
+keywords = ["telegram", "webdav", "virtual-drive", "bot", "storage"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Communications :: Chat",
+    "Topic :: System :: Filesystems",
+]
+dependencies = [
+    "aiohttp>=3.9",
+    "cryptography>=41",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+telebotdrive = "telebotdrive.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+log_cli = false
