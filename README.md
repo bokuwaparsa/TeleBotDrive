@@ -1,5 +1,9 @@
 # TeleBotDrive
 
+<p align="center">
+  <img src="docs/Teledrive.jpeg" alt="TeleDrive logo" width="320">
+</p>
+
 **A cross-platform virtual drive backed by a Telegram Bot.** Store files as
 messages in your own private Telegram channel and mount the whole thing as a
 native drive letter / folder on **Windows and Linux** — or manage everything
