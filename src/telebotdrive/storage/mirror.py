@@ -42,7 +42,9 @@ class IndexMirror:
 
     # ------------------------------------------------------------- lifecycle
     def start(self) -> None:
-        if self._task is None and self.chat_id:
+        # start unconditionally: the channel may be bound later at runtime
+        # (/bind); the loop skips pushes until chat_id exists
+        if self._task is None:
             self._task = asyncio.ensure_future(self._run())
 
     async def close(self) -> None:
@@ -59,11 +61,14 @@ class IndexMirror:
         self._dirty.set()
 
     async def _run(self) -> None:
+        tick = max(self.debounce_s, 0.5)  # also guards debounce_s=0 in tests
         while True:
             try:
-                await asyncio.wait_for(self._dirty.wait(),
-                                       timeout=self.debounce_s)
+                await asyncio.wait_for(self._dirty.wait(), timeout=tick)
             except asyncio.TimeoutError:
+                continue
+            if not self.chat_id:
+                self._dirty.clear()
                 continue
             try:
                 await asyncio.sleep(self.debounce_s)

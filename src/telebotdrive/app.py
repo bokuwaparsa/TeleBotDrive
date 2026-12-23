@@ -78,7 +78,7 @@ class TeleBotDriveApp:
 
         self.index = IndexDB(cfg.db_path, cfg.channel_id)
         self.client = TelegramClient(cfg.bot_token, cfg.api_base,
-                                     cfg.download_base)
+                                     cfg.download_base, proxy=cfg.proxy)
         crypto = CryptoBox(cfg.encryption_key if cfg.encrypt else "")
         self.storage = TelegramStorage(self.client, self.index,
                                        cfg.channel_id, cfg.chunk_size, crypto)
@@ -93,49 +93,63 @@ class TeleBotDriveApp:
         self.server = WebDAVServer(self.index, self.storage, cfg.webdav_host,
                                    cfg.webdav_port, token)
         self.server.storage_index_changed_hook = self.mirror.mark_dirty
-
-        me = await self.client.get_me()
-        log.info("connected as @%s", me.get("username"))
-        return me
+        return None
 
     # ------------------------------------------------------------------ serve
     async def run(self) -> None:
+        """Local assembly first, WebDAV server second, Telegram last.
+
+        The drive must mount even when Telegram is unreachable (VPN off,
+        no internet, boot before network): WebDAV starts immediately from
+        the local index, and Telegram connects with retry/backoff in the
+        background. Temporary Telegram errors never kill the process.
+        """
         cfg = self.cfg
-        me = await self.setup()
-        username = me.get("username", "bot")
+        await self.setup()
 
-        await self.server.start()
-        self.mirror.start()
         try:
-            await self.client.set_my_commands(BOT_COMMANDS)
-        except Exception as exc:
-            log.warning("setMyCommands failed: %s", exc)
+            await self.server.start()
+        except OSError as exc:
+            print(f"ERROR: cannot bind WebDAV to {cfg.webdav_host}:"
+                  f"{cfg.webdav_port} — {exc}", file=sys.stderr)
+            print("Is the port already in use? Start on another port with: "
+                  "telebotdrive serve --port <port>", file=sys.stderr)
+            raise SystemExit(2)
+        self.mirror.start()
 
-        await self._maybe_restore_from_mirror()
-
-        self._print_banner(username)
+        await self._print_banner()
+        self._register_signals()
 
         self._poller_task = asyncio.ensure_future(self._poll_loop())
-        self._register_signals()
         try:
             await self._stop.wait()
         finally:
             await self.shutdown()
 
-    def _print_banner(self, username: str) -> None:
+    async def _print_banner(self) -> None:
         cfg = self.cfg
+        proxy_note = f"\n            via proxy: {cfg.proxy}" if cfg.proxy else ""
         print()
         print("=" * 62)
-        print(f"  TeleBotDrive  •  bot: @{username}")
+        print("  TeleBotDrive  •  Telegram: connecting"
+              " (retrying in background)…")
         print(f"  channel : {cfg.channel_id or 'NOT BOUND (send /bind to the bot)'}")
         print(f"  data dir: {cfg.data_dir}")
-        print(f"  WebDAV  : {self.server.url}")
+        print(f"  WebDAV  : {self.server.url}{proxy_note}")
         print(f"            user: telebotdrive  password: {self.server.token}")
         print(f"  chunks  : {cfg.chunk_size} bytes/part"
               + ("  | AES-256-GCM ON" if cfg.encrypt else ""))
         print(f"  log     : {cfg.log_path}")
         print("=" * 62)
         print("Press Ctrl+C to stop.")
+
+    async def _sleep_or_stop(self, seconds: float) -> bool:
+        """Sleep ``seconds``; return False if a stop was requested."""
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)
+            return False
+        except asyncio.TimeoutError:
+            return True
 
     def _register_signals(self) -> None:
         import signal
@@ -173,12 +187,40 @@ class TeleBotDriveApp:
 
     # ---------------------------------------------------------------- polling
     async def _poll_loop(self) -> None:
+        # Phase 1: connect to Telegram with retry/backoff (server + WebDAV
+        # are already running — see run()). Never exits on temporary errors.
+        backoff = 5
+        while not self._stop.is_set():
+            try:
+                me = await self.client.get_me()
+                break
+            except Exception as exc:
+                log.warning("Telegram not reachable yet (%s); retrying in "
+                            "%ds", exc, backoff)
+                if not await self._sleep_or_stop(backoff):
+                    return
+                backoff = min(backoff * 2, 60)
+
+        bot_username = (me or {}).get("username", "bot")
+        log.info("connected as @%s", bot_username)
+        print(f"\n  ✓ Telegram ready: @{bot_username} — bot commands active.")
+
+        try:
+            await self.client.set_my_commands(BOT_COMMANDS)
+        except Exception as exc:
+            log.warning("setMyCommands failed: %s", exc)
+
+        await self._maybe_restore_from_mirror()
+
+        # Phase 2: long polling. getUpdates swallows network errors
+        # internally and reconnects on its own.
         while not self._stop.is_set():
             try:
                 updates = await self.client.get_updates(self._offset)
             except Exception as exc:
                 log.warning("poll error: %s", exc)
-                await asyncio.sleep(3)
+                if not await self._sleep_or_stop(3):
+                    return
                 continue
             for upd in updates:
                 self._offset = max(self._offset, upd.get("update_id", 0)) + 1
