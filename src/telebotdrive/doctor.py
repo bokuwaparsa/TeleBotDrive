@@ -154,14 +154,18 @@ def _check_webdav(cfg) -> CheckResult:
 
 
 def _check_mount_tools(cfg) -> list:
+    """Mount tools are advisory only: someone can run the bot without
+    mounting (bot commands only), or mount via netuse/davfs2 instead -
+    so missing tools are WARN, never a critical FIX."""
     out = []
     if shutil.which("rclone"):
         out.append(CheckResult("rclone", _OK, shutil.which("rclone")))
     else:
         out.append(CheckResult(
-            "rclone", _FIX, "not found",
+            "rclone", _WARN, "not found (needed for mounting)",
             hint="winget install Rclone.Rclone (Windows) / "
-                 "https://rclone.org/install/ (Linux)"))
+                 "https://rclone.org/install/ (Linux); the start scripts "
+                 "install it on demand", critical=False))
     if sys.platform.startswith("win"):
         for var in ("ProgramFiles", "ProgramFiles(x86)"):
             base = __import__("os").environ.get(var, "")
@@ -171,8 +175,23 @@ def _check_mount_tools(cfg) -> list:
                 break
         else:
             out.append(CheckResult(
-                "WinFsp", _FIX, "not found",
-                hint="winget install WinFsp.WinFsp (needs one UAC prompt)"))
+                "WinFsp", _WARN, "not found (needed for rclone drives)",
+                hint="winget install WinFsp.WinFsp (needs one UAC prompt); "
+                     "the start script installs it on demand",
+                critical=False))
+    elif sys.platform == "darwin":
+        macfuse_ok = (__import__("os").path.exists(
+                          "/Library/Filesystems/macfuse.fs")
+                      or shutil.which("fsck_macfuse"))
+        if macfuse_ok:
+            out.append(CheckResult("macFUSE", _OK,
+                                   "/Library/Filesystems/macfuse.fs"))
+        else:
+            out.append(CheckResult(
+                "macFUSE", _WARN, "not found (needed for rclone drives)",
+                hint="install macFUSE (https://osxfuse.github.io/); "
+                     "rclone + macFUSE is the macOS mount path",
+                critical=False))
     else:
         fuse_ok = (__import__("os").path.exists("/dev/fuse")
                    or shutil.which("fusermount")
@@ -181,9 +200,9 @@ def _check_mount_tools(cfg) -> list:
             out.append(CheckResult("FUSE", _OK, "/dev/fuse + fusermount"))
         else:
             out.append(CheckResult(
-                "FUSE", _FIX, "not available",
+                "FUSE", _WARN, "not available (needed for rclone drives)",
                 hint="install fuse3 (apt/dnf/pacman); davfs2 is the "
-                     "fallback"))
+                     "fallback", critical=False))
     tok = cfg.session_token_path
     if tok.exists() and tok.read_text(encoding="utf-8").strip():
         out.append(CheckResult("session token", _OK, str(tok)))

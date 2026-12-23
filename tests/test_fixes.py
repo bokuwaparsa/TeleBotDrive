@@ -77,6 +77,20 @@ def test_load_dotenv_does_not_override_real_env(monkeypatch, tmp_path):
     assert os.environ["TELEBOTDRIVE_TEST_VAR"] == "from-env"
 
 
+def _load_config_isolated(**kw):
+    """load_config that restores os.environ afterwards: load_dotenv writes
+    the .env keys into the process environment, which would otherwise leak
+    into later tests (e.g. TELEBOTDRIVE_PROXY breaking doctor checks)."""
+    import os
+    before = dict(os.environ)
+    try:
+        from telebotdrive.utils.config import load_config
+        return load_config(**kw)
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
+
+
 def test_load_config_normalizes_positive_channel_id(monkeypatch, tmp_path):
     envfile = tmp_path / ".env"
     envfile.write_text(
@@ -86,7 +100,8 @@ def test_load_config_normalizes_positive_channel_id(monkeypatch, tmp_path):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEBOTDRIVE_CHANNEL_ID", raising=False)
     from telebotdrive.utils.config import load_config
-    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    cfg = _load_config_isolated(cwd=tmp_path,
+                                package_file=tmp_path / "pkg" / "x.py")
     assert cfg.channel_id == -1005748273097
     assert cfg.env_file == envfile
 
@@ -273,7 +288,8 @@ def test_config_reads_proxy(monkeypatch, tmp_path):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEBOTDRIVE_PROXY", raising=False)
     from telebotdrive.utils.config import load_config
-    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    cfg = _load_config_isolated(cwd=tmp_path,
+                                package_file=tmp_path / "pkg" / "x.py")
     assert cfg.proxy == "http://127.0.0.1:10810"
 
 
@@ -287,7 +303,8 @@ def test_doctor_offline_checks(monkeypatch, tmp_path):
         encoding="utf-8")
     monkeypatch.setenv("TELEBOTDRIVE_ENV_FILE", str(envfile))
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    cfg = _load_config_isolated(cwd=tmp_path,
+                                package_file=tmp_path / "pkg" / "x.py")
     cfg.webdav_port = _free_port()
     results = run(doctor.run_checks(cfg, offline=True))
     by_name = {r.name: r for r in results}
@@ -295,7 +312,21 @@ def test_doctor_offline_checks(monkeypatch, tmp_path):
     assert by_name["dep:aiohttp"].status == "OK"
     assert by_name["bot token"].status == "OK"
     assert by_name["telegram api"].status == "WARN"  # skipped offline
-    assert doctor.doctor_exit_code(results) in (0, 1)
+    # mount tools are advisory: missing rclone/FUSE must NOT fail doctor
+    assert by_name["rclone"].status == "WARN"
+    assert by_name["rclone"].critical is False
+    assert doctor.doctor_exit_code(results) == 0
+
+
+def test_doctor_macfuse_check(monkeypatch, tmp_path):
+    from telebotdrive import doctor
+    monkeypatch.setattr(doctor.sys, "platform", "darwin")
+    cfg = type("Cfg", (), {"session_token_path": tmp_path / "missing"})()
+    results = doctor._check_mount_tools(cfg)
+    mac = next(r for r in results if r.name == "macFUSE")
+    assert mac.status == "WARN"
+    assert mac.critical is False
+    assert "macFUSE" in mac.hint
 
 
 def test_doctor_flags_missing_token(monkeypatch, tmp_path):
@@ -305,7 +336,8 @@ def test_doctor_flags_missing_token(monkeypatch, tmp_path):
     monkeypatch.delenv("TELEBOTDRIVE_ENV_FILE", raising=False)
     monkeypatch.delenv("TELEBOTDRIVE_WEBDAV_TOKEN", raising=False)
     # isolated search paths so no real repo .env leaks in
-    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    cfg = _load_config_isolated(cwd=tmp_path,
+                                package_file=tmp_path / "pkg" / "x.py")
     results = run(doctor.run_checks(cfg, offline=True))
     tok = next(r for r in results if r.name == "bot token")
     assert tok.status == "FIX"
