@@ -7,7 +7,7 @@
 
   Method "rclone" (default, recommended) uses rclone + WinFsp: works on any
   port, streams well, supports large chunked files. Method "netuse" uses
-  the built-in WebDAV redirector (WebClient) — it is EXPERIMENTAL: it needs
+  the built-in WebDAV redirector (WebClient) - it is EXPERIMENTAL: it needs
   port 80/443, BasicAuthLevel=2 and writes go through ranged PUTs. Prefer
   rclone.
 
@@ -142,7 +142,7 @@ if (-not $token) {
 if ($Method -eq "rclone") {
     $rcloneCmd = Get-Command rclone -ErrorAction SilentlyContinue
     if (-not $rcloneCmd) {
-        Write-Warn2 "rclone not found — trying winget (a window/UAC may appear) ..."
+        Write-Warn2 "rclone not found - trying winget (a window/UAC may appear) ..."
         cmd /c "winget install --id Rclone.Rclone -e --accept-source-agreements --accept-package-agreements 2>nul"
         $rcloneCmd = Get-Command rclone -ErrorAction SilentlyContinue
     }
@@ -160,7 +160,7 @@ if ($Method -eq "rclone") {
         if ($base -and (Test-Path (Join-Path $base "WinFsp"))) { $winfspOk = $true; break }
     }
     if (-not $winfspOk) {
-        Write-Warn2 "WinFsp not found — trying winget (this needs one UAC prompt) ..."
+        Write-Warn2 "WinFsp not found - trying winget (this needs one UAC prompt) ..."
         cmd /c "winget install --id WinFsp.WinFsp -e --accept-source-agreements --accept-package-agreements 2>nul"
         foreach ($var in @("ProgramFiles", "ProgramFiles(x86)")) {
             $base = [Environment]::GetEnvironmentVariable($var)
@@ -169,7 +169,7 @@ if ($Method -eq "rclone") {
     }
     if (-not $winfspOk) {
         Write-Err2 "ERROR: WinFsp is not installed (rclone needs it to mount drive letters)."
-        Write-Err2 "Install it with: winget install WinFsp.WinFsp  — https://winfsp.dev/rel/"
+        Write-Err2 "Install it with: winget install WinFsp.WinFsp  - https://winfsp.dev/rel/"
         exit 1
     }
 
@@ -181,7 +181,7 @@ if ($Method -eq "rclone") {
 
     # pick a free drive letter if the requested one is taken
     if (Test-Path "$DriveLetter\") {
-        Write-Info "Drive $DriveLetter already exists — looking for a free letter ..."
+        Write-Info "Drive $DriveLetter already exists - looking for a free letter ..."
         $used = @((Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name + ":" }))
         $picked = $null
         foreach ($letter in @("T:", "U:", "V:", "W:", "X:", "Y:", "Z:", "S:", "R:", "Q:")) {
@@ -253,7 +253,7 @@ $basicAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\WebClien
 if ($null -ne $basicAuth -and $basicAuth -lt 2) {
     Write-Warn2 "WebClient BasicAuthLevel is $basicAuth (1 = HTTPS only)."
     Write-Warn2 "As admin, run:  Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters' -Name BasicAuthLevel -Value 2; Restart-Service WebClient"
-    Write-Warn2 "Continuing anyway — authentication may fail."
+    Write-Warn2 "Continuing anyway - authentication may fail."
 }
 
 if (-not (Wait-WebDavPort)) {

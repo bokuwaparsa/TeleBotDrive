@@ -8,12 +8,12 @@ Prerequisites (all from environment, no hardcoded secrets):
     TELEBOTDRIVE_RUN_BIG=1      also upload a ~55 MB file (>50 MB chunk test)
 
 Stages:
-    1. connectivity   — getMe, webhook check
-    2. channel        — getChat + admin rights of the bot
-    3. small files    — upload / download / copy / move / delete via the
+    1. connectivity   - getMe, webhook check
+    2. channel        - getChat + admin rights of the bot
+    3. small files    - upload / download / copy / move / delete via the
                         same storage layer the bot and WebDAV use
-    4. big file       — chunked upload >50 MB, reassembly, sha256 check
-    5. mirror         — pinned index dump push + restore
+    4. big file       - chunked upload >50 MB, reassembly, sha256 check
+    5. mirror         - pinned index dump push + restore
 
 Usage:
     python scripts/smoke_test.py            # stages 1 (+2-5 if channel set)
@@ -42,7 +42,7 @@ PASS, FAIL = [], []
 def check(name, ok, detail=""):
     (PASS if ok else FAIL).append(name)
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}"
-          + (f" — {detail}" if detail else ""))
+          + (f" - {detail}" if detail else ""))
     return ok
 
 
@@ -89,7 +89,7 @@ async def main() -> int:
             check("webhook info", False, str(exc))
 
         if not cfg.channel_id:
-            print("\nNo TELEBOTDRIVE_CHANNEL_ID set — bind a channel with "
+            print("\nNo TELEBOTDRIVE_CHANNEL_ID set - bind a channel with "
                   "/bind first, then re-run for stages 2-5.")
             return 0 if not FAIL else 1
 
@@ -159,7 +159,7 @@ async def main() -> int:
                   hashlib.sha256(big).hexdigest())
             await storage.delete_path("/smoke/big.bin")
         else:
-            # small chunk size → simulate chunking quickly (4 x 2 MB)
+            # small chunk size -> simulate chunking quickly (4 x 2 MB)
             cfg_chunk = storage.chunk_size
             storage.chunk_size = 2 * 1024 * 1024
             data4 = random_bytes(4 * 2 * 1024 * 1024 + 1024, seed=7)

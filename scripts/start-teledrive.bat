@@ -113,6 +113,14 @@ if not exist "%DATA_DIR%\session-token" (
 set /p TBDTOKEN=<"%DATA_DIR%\session-token"
 
 rem --- 4/5 mount -------------------------------------------------------------------
+rem already mounted on the drive recorded by the last successful start?
+if exist "%DATA_DIR%\last-drive.txt" (
+  set /p DRIVE=<"%DATA_DIR%\last-drive.txt"
+  if exist "!DRIVE!\" (
+    echo TeleBotDrive drive !DRIVE! is already mounted.
+    goto mount_done
+  )
+)
 rem pick the default drive letter, then the first free one
 set "DRIVE="
 for %%L in (T U V W X Y Z) do (
@@ -127,7 +135,10 @@ if exist "%DRIVE%\" (
   goto mount_done
 )
 
-for /f "delims=" %%i in ('"%RCLONE%" obscure "%TBDTOKEN%"') do set "OBSCURED=%%i"
+rem extra outer quotes: cmd /f strips the first and last quote of the
+rem command string, so '"%RCLONE%" obscure "%TBDTOKEN%"' would lose them
+rem and rclone obscure would never run (empty saved password -> 401)
+for /f "delims=" %%i in ('""%RCLONE%" obscure "%TBDTOKEN%""') do set "OBSCURED=%%i"
 "%RCLONE%" config create telebotdrive webdav url "http://%HOST_%:%PORT%/dav" vendor other user telebotdrive pass "%OBSCURED%" >nul
 if errorlevel 1 (
   echo [FIX] rclone config create failed.

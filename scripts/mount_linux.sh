@@ -196,7 +196,7 @@ mount_rclone() {
   rclone mount telebotdrive: "$MOUNTPOINT" \
     --vfs-cache-mode writes --dir-cache-time 5s \
     --log-file "$DATA_DIR/rclone.log" --log-level INFO --daemon \
-    || fail "rclone mount failed — see $DATA_DIR/rclone.log"
+    || fail "rclone mount failed - see $DATA_DIR/rclone.log"
   sleep 1
   verify_mount
   printf '%s\n' "$MOUNTPOINT" > "$LAST_MP_FILE"
@@ -246,7 +246,7 @@ mount_davfs2() {
   sudo_run mkdir -p "$MOUNTPOINT"
   say "Mounting (davfs2): $URL -> $MOUNTPOINT"
   sudo_run mount -t davfs "$URL" "$MOUNTPOINT" \
-    || fail "mount failed — check ~/.davfs2/secrets and the server"
+    || fail "mount failed - check ~/.davfs2/secrets and the server"
   sudo_run chown -R "$(id -u):$(id -g)" "$MOUNTPOINT" 2>/dev/null || true
   verify_mount
   printf '%s\n' "$MOUNTPOINT" > "$LAST_MP_FILE"
@@ -255,7 +255,7 @@ mount_davfs2() {
 verify_mount() {
   # write/read/delete test so failures are caught immediately
   if ! touch "$MOUNTPOINT/.tbd-mount-test" 2>/dev/null; then
-    fail "mountpoint $MOUNTPOINT is not writable — check the logs"
+    fail "mountpoint $MOUNTPOINT is not writable - check the logs"
   fi
   if printf 'ok' > "$MOUNTPOINT/.tbd-mount-test" && \
      [ "$(cat "$MOUNTPOINT/.tbd-mount-test")" = "ok" ]; then
@@ -287,7 +287,7 @@ case "$ACTION" in
   remove-service)  remove_service ;;
   unmount)         unmount ;;
   mount)
-    wait_for_port 60 || fail "server not reachable on ${HOST}:${PORT} — start it with 'telebotdrive serve' (log: $DATA_DIR/debug.log)"
+    wait_for_port 60 || fail "server not reachable on ${HOST}:${PORT} - start it with 'telebotdrive serve' (log: $DATA_DIR/debug.log)"
     if [ "$METHOD" = "auto" ]; then
       if command -v rclone >/dev/null 2>&1 && [ -e /dev/fuse ]; then
         METHOD="rclone"

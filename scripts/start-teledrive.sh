@@ -53,7 +53,7 @@ if [ -n "$PROXY" ]; then
     until (exec 3<>"/dev/tcp/${PROXY_HOST}/${PROXY_PORT}") 2>/dev/null; do
       TRIES=$((TRIES + 1))
       if [ "$TRIES" -ge 90 ]; then
-        fail "the proxy on port $PROXY_PORT is not running — start your VPN first, then retry"
+        fail "the proxy on port $PROXY_PORT is not running - start your VPN first, then retry"
       fi
       sleep 1
     done
@@ -74,7 +74,7 @@ else
   until (exec 3<>"/dev/tcp/${HOST}/${PORT}") 2>/dev/null; do
     TRIES=$((TRIES + 1))
     if [ "$TRIES" -ge 60 ]; then
-      fail "server did not start within 60 s — see $DATA_DIR/serve.out and $DATA_DIR/debug.log"
+      fail "server did not start within 60 s - see $DATA_DIR/serve.out and $DATA_DIR/debug.log"
     fi
     sleep 1
   done
@@ -111,7 +111,7 @@ TOKEN_FILE="$DATA_DIR/session-token"
 if [ ! -s "$TOKEN_FILE" ]; then
   "$VPY" -m telebotdrive token >/dev/null 2>&1 || true
 fi
-[ -s "$TOKEN_FILE" ] || fail "no session token — run: $VPY -m telebotdrive token"
+[ -s "$TOKEN_FILE" ] || fail "no session token - run: $VPY -m telebotdrive token"
 TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
 
 # --- 4/5 mount -------------------------------------------------------------------
@@ -127,12 +127,12 @@ else
   rclone mount telebotdrive: "$MOUNTPOINT" \
     --vfs-cache-mode writes --dir-cache-time 5s \
     --log-file "$DATA_DIR/rclone.log" --log-level INFO --daemon \
-    || fail "rclone mount failed — see $DATA_DIR/rclone.log"
+    || fail "rclone mount failed - see $DATA_DIR/rclone.log"
   TRIES=0
   until mountpoint -q "$MOUNTPOINT" 2>/dev/null; do
     TRIES=$((TRIES + 1))
     if [ "$TRIES" -ge 30 ]; then
-      fail "mount did not appear within ~30 s — see $DATA_DIR/rclone.log"
+      fail "mount did not appear within ~30 s - see $DATA_DIR/rclone.log"
     fi
     sleep 0.5
   done
@@ -146,5 +146,5 @@ if printf 'tbd' > "$MOUNTPOINT/.tbd-mount-test" 2>/dev/null \
   say "Stop it with:  scripts/stop-teledrive.sh"
 else
   rm -f "$MOUNTPOINT/.tbd-mount-test"
-  fail "mountpoint $MOUNTPOINT did not pass the write/read test — see $DATA_DIR/rclone.log"
+  fail "mountpoint $MOUNTPOINT did not pass the write/read test - see $DATA_DIR/rclone.log"
 fi

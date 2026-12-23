@@ -9,31 +9,22 @@ title Stop TeleDrive
 set "SCRIPT_DIR=%~dp0"
 for %%i in ("%SCRIPT_DIR%..") do set "ROOT=%%~fi"
 
-set "DATA_DIR=%USERPROFILE%\.telebotdrive"
-if exist "%ROOT%\.env" (
-  for /f "usebackq tokens=1,* delims==" %%a in ("%ROOT%\.env") do (
-    if /i "%%a"=="TELEBOTDRIVE_DATA_DIR" set "DATA_DIR=%%~b"
-  )
-)
-echo !DATA_DIR! | findstr /r /b /c:"[A-Za-z]:" >nul || set "DATA_DIR=%USERPROFILE%\.telebotdrive"
-
-set "DRIVE=T:"
-if exist "!DATA_DIR!\last-drive.txt" (
-  set /p DRIVE=<"!DATA_DIR!\last-drive.txt"
-)
-
-echo Stopping the TeleBotDrive mount on %DRIVE% ...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine -like '*mount telebotdrive*' -and $_.CommandLine -like '*%DRIVE%*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+echo Stopping the TeleBotDrive mount(s) ...
+rem stop ALL rclone processes that mount the telebotdrive remote - a drive
+rem letter filter would leave a second mounted letter running
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='rclone.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine -like '*mount telebotdrive*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
 echo Stopping the TeleBotDrive server ...
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -like '*telebotdrive*serve*' -and ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe' -or $_.Name -eq 'telebotdrive.exe') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
 ping -n 3 127.0.0.1 >nul
 
-if exist "%DRIVE%\" (
-  echo Note: drive %DRIVE% is still visible - it may take a moment to detach.
+powershell -NoProfile -Command "if (Get-CimInstance Win32_Process -Filter \"Name='rclone.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine -like '*mount telebotdrive*' }) { exit 0 } else { exit 1 }" >nul 2>nul
+if not errorlevel 1 (
+  echo Note: a TeleBotDrive mount is still attached - it can take a moment
+  echo       to detach. Run this script again if needed.
 ) else (
-  echo Drive %DRIVE% unmounted.
+  echo All TeleBotDrive mounts stopped.
 )
 echo TeleBotDrive stopped.
 endlocal
