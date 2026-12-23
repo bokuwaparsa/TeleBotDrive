@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "telebotdrive"
-version = "1.0.0"
+version = "1.1.0"
 description = "Cross-platform virtual drive backed by a Telegram Bot (Bot API only) with WebDAV mounting"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "TeleBotDrive contributors" }]
 keywords = ["telegram", "webdav", "virtual-drive", "bot", "storage"]
 classifiers = [
