@@ -238,6 +238,14 @@ def cmd_check(args) -> int:
     return asyncio.run(run())
 
 
+def cmd_doctor(args) -> int:
+    from .doctor import run_checks, format_results, doctor_exit_code
+    cfg = _common_config(args)
+    results = asyncio.run(run_checks(cfg, offline=args.offline))
+    print(format_results(results))
+    return doctor_exit_code(results)
+
+
 def cmd_mount_info(args) -> int:
     cfg = _common_config(args)
     from .mount.helpers import (mount_instructions_windows,
@@ -296,6 +304,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("check", help="verify bot token / channel / rights")
     sp.set_defaults(func=cmd_check)
+
+    sp = sub.add_parser("doctor",
+                        help="diagnose the installation (env, proxy, "
+                             "telegram, mounts)")
+    sp.add_argument("--offline", action="store_true",
+                    help="skip checks that need network access")
+    sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("mount-info", help="print mount instructions")
     sp.add_argument("--port", type=int, default=None)
