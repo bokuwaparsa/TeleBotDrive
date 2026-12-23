@@ -141,7 +141,7 @@ class TeleBotDriveApp:
               + ("  | AES-256-GCM ON" if cfg.encrypt else ""))
         print(f"  log     : {cfg.log_path}")
         print("=" * 62)
-        print("Press Ctrl+C to stop.")
+        print("Press Ctrl+C to stop.", flush=True)
 
     async def _sleep_or_stop(self, seconds: float) -> bool:
         """Sleep ``seconds``; return False if a stop was requested."""
@@ -203,7 +203,8 @@ class TeleBotDriveApp:
 
         bot_username = (me or {}).get("username", "bot")
         log.info("connected as @%s", bot_username)
-        print(f"\n  ✓ Telegram ready: @{bot_username} — bot commands active.")
+        print(f"\n  ✓ Telegram ready: @{bot_username} — bot commands active.",
+              flush=True)
 
         try:
             await self.client.set_my_commands(BOT_COMMANDS)
@@ -240,7 +241,8 @@ class TeleBotDriveApp:
             return
         try:
             count = await self.mirror.restore(backup=True)
-            print(f"  ↺ restored index from pinned mirror ({count} files)")
+            print(f"  ↺ restored index from pinned mirror ({count} files)",
+              flush=True)
         except Exception as exc:
             log.debug("no mirror to restore: %s", exc)
 
