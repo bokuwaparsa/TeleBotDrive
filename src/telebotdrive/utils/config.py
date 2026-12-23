@@ -2,16 +2,58 @@
 
 Precedence (highest wins):
     1. real process environment
-    2. ``.env`` in the current working directory
+    2. discovered ``.env`` file (see :func:`find_env_file`)
     3. built-in defaults
+
+The ``.env`` search order (first existing file wins):
+    1. ``TELEBOTDRIVE_ENV_FILE`` — explicit path from the environment
+    2. ``.env`` in the current working directory
+    3. ``.env`` next to the project root — the first ancestor of the cwd
+       (and of the installed package) that contains ``pyproject.toml``;
+       this makes ``telebotdrive serve`` work from any working directory,
+       including Windows auto-start where cwd is ``C:\\Windows\\System32``
+    4. ``~/.telebotdrive/.env``
 """
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-__all__ = ["Config", "load_config", "load_dotenv"]
+__all__ = ["Config", "load_config", "load_dotenv", "find_env_file",
+           "normalize_channel_id"]
+
+log = logging.getLogger("telebotdrive.config")
+
+
+def find_env_file() -> Optional[Path]:
+    """Locate the .env file to load (see module docstring for the order)."""
+    explicit = os.environ.get("TELEBOTDRIVE_ENV_FILE", "").strip()
+    if explicit:
+        p = Path(explicit).expanduser()
+        if p.is_file():
+            return p
+        log.warning("TELEBOTDRIVE_ENV_FILE=%s does not exist; falling back "
+                    "to the standard search", explicit)
+    candidates = [Path.cwd() / ".env"]
+    # project root: nearest ancestor with pyproject.toml, for the cwd and
+    # for the installed package location
+    for base in (Path.cwd(), Path(__file__).resolve()):
+        for parent in [base, *base.parents]:
+            if (parent / "pyproject.toml").is_file():
+                candidates.append(parent / ".env")
+                break
+    candidates.append(Path.home() / ".telebotdrive" / ".env")
+    seen = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if cand.is_file():
+            return cand
+    return None
 
 
 def load_dotenv(path: Optional[Path] = None) -> dict:
@@ -19,12 +61,13 @@ def load_dotenv(path: Optional[Path] = None) -> dict:
 
     Supports ``KEY=value`` lines, ``export`` prefixes, comments and both
     quote styles. Values already present in the environment are NOT
-    overwritten. Returns the dict of keys that were loaded.
+    overwritten. Returns the dict of keys that were loaded. When ``path``
+    is None the file is located with :func:`find_env_file`.
     """
     if path is None:
-        path = Path.cwd() / ".env"
+        path = find_env_file()
     loaded = {}
-    if not path.is_file():
+    if path is None or not path.is_file():
         return loaded
     try:
         text = path.read_text(encoding="utf-8")
@@ -50,6 +93,18 @@ def load_dotenv(path: Optional[Path] = None) -> dict:
         os.environ[key] = value
         loaded[key] = value
     return loaded
+
+
+def normalize_channel_id(value: int) -> int:
+    """Channels and supergroups need the ``-100`` prefix.
+
+    A positive id like ``5748273097`` (what users often copy) becomes
+    ``-1005748273097``. Negative ids (already prefixed channels, or plain
+    basic-group ids) pass through unchanged.
+    """
+    if value > 0:
+        return int(f"-100{value}")
+    return value
 
 
 def _env(name: str, default: str = "") -> str:
@@ -95,6 +150,7 @@ class Config:
 
     data_dir: Path = field(default_factory=lambda: Path.home() / ".telebotdrive")
     log_level: str = "DEBUG"
+    env_file: Optional[Path] = None  # which .env file was discovered/loaded
 
     # -- derived ---------------------------------------------------------
     @property
@@ -122,9 +178,15 @@ class Config:
         """Return a list of human-readable configuration problems."""
         problems = []
         if not self.bot_token or ":" not in self.bot_token:
+            if self.env_file:
+                where = f" (loaded {self.env_file})"
+            else:
+                where = (" (no .env file found — searched TELEBOTDRIVE_"
+                         "ENV_FILE, the current directory, the project root "
+                         "and ~/.telebotdrive/.env)")
             problems.append(
                 "TELEGRAM_BOT_TOKEN is missing or malformed "
-                "(get one from @BotFather)"
+                "(get one from @BotFather)" + where
             )
         if self.chunk_size < 64 * 1024:
             problems.append("TELEBOTDRIVE_CHUNK_SIZE must be at least 64 KiB")
@@ -136,9 +198,11 @@ class Config:
 
 
 def load_config(load_env: bool = True) -> Config:
-    """Build a :class:`Config` from the environment (plus ``.env``)."""
-    if load_env:
-        load_dotenv()
+    """Build a :class:`Config` from the environment (plus discovered .env)."""
+    env_file = find_env_file() if load_env else None
+    loaded = load_dotenv(env_file) if env_file else {}
+    if env_file:
+        log.debug("loaded .env file: %s (%d keys)", env_file, len(loaded))
     cfg = Config(
         bot_token=_env("TELEGRAM_BOT_TOKEN").strip(),
         channel_id=(int(_env("TELEBOTDRIVE_CHANNEL_ID"))
@@ -159,5 +223,11 @@ def load_config(load_env: bool = True) -> Config:
         data_dir=Path(_env("TELEBOTDRIVE_DATA_DIR").strip() or
                       (Path.home() / ".telebotdrive")),
         log_level=_env("TELEBOTDRIVE_LOG_LEVEL", "DEBUG").strip().upper(),
+        env_file=env_file,
     )
+    if cfg.channel_id is not None and cfg.channel_id > 0:
+        fixed = normalize_channel_id(cfg.channel_id)
+        log.info("TELEBOTDRIVE_CHANNEL_ID %d is missing the -100 prefix; "
+                 "using %d", cfg.channel_id, fixed)
+        cfg.channel_id = fixed
     return cfg
