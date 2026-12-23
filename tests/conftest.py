@@ -34,11 +34,15 @@ class FakeTelegramClient:
         self.file_sends = []    # send_document / by_id calls
         self.deleted = []       # deleted message ids
         self.fail_deletes = False
+        self.delete_raises = None   # exception to raise on delete_message
+        self.send_failures = []     # exceptions popped by send_document
 
     bot_id = 42
 
     # -- documents -------------------------------------------------------
     async def send_document(self, chat_id, data, filename, caption=None):
+        if self.send_failures:
+            raise self.send_failures.pop(0)
         blob = b"".join([c async for c in data])
         fid = f"file-{self.next_fid}"
         self.next_fid += 1
@@ -70,6 +74,8 @@ class FakeTelegramClient:
         return dict(msg)
 
     async def delete_message(self, chat_id, message_id):
+        if self.delete_raises is not None:
+            raise self.delete_raises
         if self.fail_deletes:
             return False
         if message_id in self.messages:

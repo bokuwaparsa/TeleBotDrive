@@ -169,6 +169,90 @@ def test_append_rejects_non_sequential(env):
         assert "non-sequential" in str(exc) or "offset" in str(exc)
 
 
+# --------------------------------------------- delete best-effort + retries
+def test_delete_best_effort_on_channel_error(env):
+    from telebotdrive.bot.client import TelegramAPIError
+    run(env.storage.upload("/doomed.txt", b"data"))
+    # Telegram rejects the channel delete (old message / API hiccup) —
+    # the index delete must still succeed and no exception may escape
+    env.client.delete_raises = TelegramAPIError(
+        "message to delete not found", code=400, method="deleteMessage")
+    assert run(env.storage.delete_path("/doomed.txt")) == 1
+    assert env.index.resolve("/doomed.txt") is None
+
+
+def test_delete_dedupes_single_part_message(env):
+    run(env.storage.upload("/single.txt", b"one part"))
+    mid = next(iter(env.client.messages.keys()))
+    run(env.storage.delete_path("/single.txt"))
+    # the single part and the main message share the id: delete only once
+    assert env.client.deleted.count(mid) == 1
+
+
+def test_upload_retries_transient_errors(env, monkeypatch):
+    from telebotdrive.bot.client import TelegramAPIError
+    import aiohttp
+    import telebotdrive.storage.storage as storage_module
+
+    async def _nosleep(_):
+        return None
+
+    monkeypatch.setattr(storage_module.asyncio, "sleep", _nosleep)
+    # two transient API errors + one raw network error, then success
+    env.client.send_failures = [
+        TelegramAPIError("bad gateway", code=502, method="sendDocument"),
+        TelegramAPIError("connection dropped", code=0, method="sendDocument"),
+        aiohttp.ClientError("socket closed"),
+    ]
+    run(env.storage.upload("/resilient.txt", b"survives retries"))
+    node = env.index.resolve("/resilient.txt")
+    assert node is not None and node["size"] == len(b"survives retries")
+
+
+def test_upload_gives_up_after_retries(env, monkeypatch):
+    from telebotdrive.bot.client import TelegramAPIError
+    from telebotdrive.storage.storage import StorageError
+    import telebotdrive.storage.storage as storage_module
+
+    async def _nosleep(_):
+        return None
+
+    monkeypatch.setattr(storage_module.asyncio, "sleep", _nosleep)
+    env.client.send_failures = [TelegramAPIError("still down", code=503,
+                                                 method="sendDocument")
+                                for _ in range(4)]
+    try:
+        run(env.storage.upload("/dead.txt", b"x"))
+        assert False, "expected StorageError"
+    except StorageError:
+        pass
+    assert env.index.resolve("/dead.txt") is None
+    env.client.send_failures = []
+
+
+def test_upload_fatal_4xx_not_retried(env, monkeypatch):
+    from telebotdrive.bot.client import TelegramAPIError
+    from telebotdrive.storage.storage import StorageError
+    import telebotdrive.storage.storage as storage_module
+
+    sleeps = []
+
+    async def _rec(_):
+        sleeps.append(_)
+        return None
+
+    monkeypatch.setattr(storage_module.asyncio, "sleep", _rec)
+    env.client.send_failures = [TelegramAPIError("chat not found", code=400,
+                                                 method="sendDocument")]
+    try:
+        run(env.storage.upload("/fatal.txt", b"x"))
+        assert False, "expected StorageError"
+    except StorageError:
+        pass
+    assert sleeps == []  # 4xx must fail immediately, no backoff
+    env.client.send_failures = []
+
+
 # -------------------------------------------------------- proxy wiring
 def test_proxy_config_wiring(monkeypatch, tmp_path):
     from telebotdrive.bot.client import TelegramClient

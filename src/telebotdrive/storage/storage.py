@@ -17,6 +17,8 @@ import hashlib
 import logging
 from typing import AsyncIterator, Optional
 
+import aiohttp
+
 from ..bot.client import TelegramClient, TelegramAPIError, FloodWait
 from ..index.db import IndexDB, NotFoundError, IsDirectoryError
 from ..utils.crypto import CryptoBox
@@ -242,6 +244,27 @@ class TelegramStorage:
                 log.warning("flood wait %ds while uploading part %d",
                             fw.retry_after, part_idx)
                 await asyncio.sleep(min(fw.retry_after, 60) + 1)
+            except TelegramAPIError as exc:
+                # transient: network errors arrive as code 0, server-side
+                # hiccups as 5xx; 4xx (bad request, ...) is fatal
+                transient = exc.code == 0 or exc.code >= 500
+                if transient and attempt < 3:
+                    wait = min(2 ** attempt, 5)
+                    log.warning("transient error %s on part %d, retry %d in "
+                                "%ds", exc, part_idx, attempt + 1, wait)
+                    await asyncio.sleep(wait)
+                    continue
+                raise StorageError(f"upload of part {part_idx} failed: "
+                                   f"{exc}") from exc
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                if attempt < 3:
+                    wait = min(2 ** attempt, 5)
+                    log.warning("network error %s on part %d, retry %d in "
+                                "%ds", exc, part_idx, attempt + 1, wait)
+                    await asyncio.sleep(wait)
+                    continue
+                raise StorageError(f"upload of part {part_idx} failed: "
+                                   f"{exc}") from exc
         else:
             raise StorageError(f"upload of part {part_idx} failed "
                                "after retries")
@@ -309,12 +332,26 @@ class TelegramStorage:
             raise StorageError("no channel bound yet")
         removed = self.index.delete(vpath)
         for f in removed:
-            refs = list(f.get("_chunks") or [])
-            refs.append({"message_id": f["message_id"]})
-            for ref in refs:
+            # collect the message ids of all parts + the main message;
+            # for single-part files the chunk 0 and the main message share
+            # the same id, so de-duplicate
+            mids, seen = [], set()
+            for ref in list(f.get("_chunks") or []):
                 mid = ref.get("message_id")
-                if mid:
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    mids.append(mid)
+            if f.get("message_id") and f["message_id"] not in seen:
+                mids.append(f["message_id"])
+            # the index rows are already gone - deleting the channel
+            # messages is best-effort: an old message or a temporary API
+            # error must never turn a successful DELETE into a 500
+            for mid in mids:
+                try:
                     await self.client.delete_message(self.chat_id, mid)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("deleteMessage %s failed (ignored): %s",
+                              mid, exc)
         return len(removed)
 
     async def copy_path(self, src: str, dst: str):
