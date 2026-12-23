@@ -142,8 +142,9 @@ bash scripts/quickstart_linux.sh        # add --no-mount for server only
 ```
 
 Daily use: `scripts/start-teledrive.sh` / `scripts/stop-teledrive.sh`;
-auto-start at login: `scripts/install-systemd.sh` (systemd `--user` unit,
-then `loginctl enable-linger $USER`).
+auto-start at login: `scripts/install-systemd.sh` (systemd `--user` unit
+that starts the server **and mounts the drive**, then
+`loginctl enable-linger $USER` to keep it after logout).
 
 ### Manual steps
 
@@ -225,13 +226,15 @@ Start the server first (`telebotdrive serve`), then use **one** of:
 1. Install [WinFsp](https://winfsp.dev/rel/) and
    [rclone](https://rclone.org/install/) (`winget install WinFsp.WinFsp`
    and `winget install Rclone.Rclone`).
-2. `rclone config` → `n` → name `tbdrive` → type `webdav` →
+2. `rclone config` → `n` → name `telebotdrive` → type `webdav` →
    url `http://127.0.0.1:8764/dav` → vendor `other` →
    user `telebotdrive` → pass `<session-token>`.
+   (The remote name is free — the scripts use `telebotdrive`, so using
+   the same name means the script-managed remote and a manual one agree.)
 3. Mount:
 
 ```powershell
-rclone mount tbdrive: T: --vfs-cache-mode writes --dir-cache-time 5s
+rclone mount telebotdrive: T: --vfs-cache-mode writes --dir-cache-time 5s
 ```
 
 Or let the helper script do steps 1–3 (it installs rclone/WinFsp, reads
@@ -290,8 +293,8 @@ sudo mount -t davfs http://127.0.0.1:8764/dav ~/TeleBotDrive
 ### B) rclone + FUSE (recommended — streaming, better for chunked files)
 
 ```bash
-rclone config        # webdav remote, url http://127.0.0.1:8764/dav, vendor other
-rclone mount tbdrive: ~/TeleBotDrive --vfs-cache-mode writes --daemon
+rclone config        # webdav remote "telebotdrive", url http://127.0.0.1:8764/dav, vendor other
+rclone mount telebotdrive: ~/TeleBotDrive --vfs-cache-mode writes --daemon
 ```
 
 ### Helper script
@@ -420,17 +423,20 @@ All settings are environment variables (or `.env` — the search order is
 | `TELEBOTDRIVE_PROXY` | — | optional HTTP proxy for Bot API traffic (e.g. `http://127.0.0.1:10810`); aiohttp ignores system proxies, so this must be set explicitly when a VPN proxy is required |
 | `TELEBOTDRIVE_ENV_FILE` | — | explicit `.env` path (overrides the discovery order) |
 | `TELEBOTDRIVE_WEBDAV_HOST` | `127.0.0.1` | bind address (keep loopback!) |
-| `TELEBOTDRIVE_WEBDAV_PORT` | `8764` | WebDAV port (rclone works on any port; Windows `net use` needs 80/443) |
+| `TELEBOTDRIVE_WEBDAV_PORT` | `8764` | WebDAV port (rclone works on any port; Windows `net use` needs 80/443). The Linux scripts also accept the legacy alias `TELEBOTDRIVE_PORT` |
 | `TELEBOTDRIVE_WEBDAV_TOKEN` | generated once, persisted | WebDAV basic-auth token (`<data_dir>/session-token`) |
 | `TELEBOTDRIVE_ENCRYPT` | `0` | `1` = AES-256-GCM client-side encryption |
 | `TELEBOTDRIVE_ENCRYPTION_KEY` | — | passphrase for key derivation |
 | `TELEBOTDRIVE_INDEX_MIRROR` | `1` | pin the index to the channel |
 | `TELEBOTDRIVE_DATA_DIR` | `~/.telebotdrive` | state directory (`index.db`, `debug.log`, `session-token`) |
+| `TELEBOTDRIVE_MOUNTPOINT` | `~/TeleBotDrive` | Linux/macOS mountpoint used by `mount_linux.sh` and the start/stop scripts |
 | `TELEBOTDRIVE_LOG_LEVEL` | `DEBUG` (file) | console level for `debug.log` companion |
 
-State layout: `~/.telebotdrive/{index.db, session-token, debug.log,
-serve.out, rclone.log, last-mountpoint}` (the last three are created by
-the start scripts).
+State layout: `~/.telebotdrive/{index.db, session-token, debug.log}` plus
+script artifacts — `serve.out` and `rclone.log` (created by the start
+scripts), `last-drive.txt` (Windows start script remembers the mounted
+letter for idempotent restarts), `last-mountpoint` (Linux start script
+remembers the mountpoint for `stop-teledrive.sh` / `--unmount`).
 
 ## Running a local Bot API server
 
