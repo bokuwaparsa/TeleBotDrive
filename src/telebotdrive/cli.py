@@ -319,7 +319,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _make_stdio_tolerant() -> None:
+    """Never crash on console encoding.
+
+    CLI output contains a few non-ASCII decorations (em dash, ellipsis,
+    check mark, hint arrow). When stdout/stderr is a pipe with a legacy
+    Windows code page (e.g. cp1252), print() would raise
+    UnicodeEncodeError mid-run. Reconfigure with errors="replace" so
+    unsupported glyphs become '?' instead of aborting the command.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):  # pragma: no cover - exotic streams
+            pass
+
+
 def main(argv=None) -> int:
+    _make_stdio_tolerant()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "cmd", None):
