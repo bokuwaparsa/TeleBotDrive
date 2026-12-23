@@ -94,6 +94,13 @@ class TelegramStorage:
         existing = self.index.resolve(vpath)
         if existing is not None and existing["is_dir"]:
             raise IsDirectoryError(f"directory exists at {vpath}")
+        old_message_ids = []
+        if existing is not None and not existing["is_dir"]:
+            # the file is being replaced: remember its channel messages so
+            # they can be removed after the new upload succeeds
+            old_message_ids = [r["message_id"]
+                               for r in self.index.message_refs(existing)
+                               if r.get("message_id")]
 
         sha = hashlib.sha256()
         total = 0
@@ -114,12 +121,17 @@ class TelegramStorage:
                     refs.append(ref)
                     failed_msgs.append(ref[1])
                     part_idx += 1
-            if buffer or not refs:
+            if buffer:
                 chunk = bytes(buffer)
                 ref = await self._send_part(vpath, name, part_idx, chunk)
                 refs.append(ref)
                 failed_msgs.append(ref[1])
                 part_idx += 1
+            if total == 0:
+                # zero-byte file: metadata-only index node, nothing is sent
+                # to Telegram (the Bot API rejects empty documents). GET /
+                # PUT of empty files works purely through the index.
+                refs = []
         except Exception:
             for msg_id in failed_msgs:
                 try:
@@ -131,9 +143,12 @@ class TelegramStorage:
         encrypted = self.crypto.enabled
         node = self.index.create_file(
             vpath, size=total, mime=mime, parents=parents,
-            message_id=refs[0][1], file_id=refs[0][2])
+            message_id=(refs[0][1] if refs else None),
+            file_id=(refs[0][2] if refs else None))
         try:
-            if len(refs) == 1:
+            if not refs:
+                pass  # empty file: nothing else to record
+            elif len(refs) == 1:
                 # single-part file: keep original filename, one message
                 self.index.set_file_meta(node["id"], sha256=sha.hexdigest())
                 if encrypted:
@@ -157,9 +172,45 @@ class TelegramStorage:
                 except Exception:
                     pass
             raise
+        # the upload succeeded — clean up the replaced file's old messages
+        for mid in old_message_ids:
+            try:
+                await self.client.delete_message(self.chat_id, mid)
+            except Exception:
+                pass
         log.info("uploaded %s (%d bytes, %d part(s)%s)", vpath, total,
                  len(refs), ", encrypted" if encrypted else "")
         return self.index.resolve(vpath)
+
+    async def append(self, vpath: str, data, start_offset: int):
+        """Append content at ``start_offset`` (used for WebDAV
+        Content-Range PUTs from the Windows redirector).
+
+        ``start_offset == 0`` is a fresh upload (replace). Any other offset
+        must match the current file size (sequential append): since
+        Telegram messages are immutable, the existing content is streamed
+        back through a full re-upload.
+        """
+        vpath = self.index.normalize(vpath)
+        if start_offset == 0:
+            return await self.upload(vpath, data)
+        existing = self.index.resolve(vpath)
+        if existing is None or existing["is_dir"]:
+            raise StorageError(
+                f"cannot write at offset {start_offset}: {vpath} does not "
+                "exist yet")
+        if start_offset != existing["size"]:
+            raise StorageError(
+                f"non-sequential write rejected: offset {start_offset} != "
+                f"file size {existing['size']} for {vpath}")
+
+        async def combined():
+            async for chunk in self.download_stream_by_node(existing):
+                yield chunk
+            async for chunk in _aiter_bytes(data, 1024 * 1024):
+                yield chunk
+
+        return await self.upload(vpath, combined())
 
     async def _send_part(self, vpath: str, name: str, part_idx: int,
                          chunk: bytes):
@@ -207,16 +258,21 @@ class TelegramStorage:
         node = self.index.resolve_or_fail(vpath)
         if node["is_dir"]:
             raise IsDirectoryError(f"{vpath} is a directory")
-        refs = self.index.message_refs(node)
-        if not refs:
-            raise StorageError(f"{vpath} has no stored messages")
-        async for blob in self._iter_refs(refs, node["encrypted"]):
+        async for blob in self._iter_node(node, vpath):
             yield blob
 
     async def download_stream_by_node(self, node) -> AsyncIterator[bytes]:
+        async for blob in self._iter_node(node, node["name"] or "/"):
+            yield blob
+
+    async def _iter_node(self, node, label: str):
         refs = self.index.message_refs(node)
         if not refs:
-            raise StorageError("node has no stored messages")
+            if node["size"] == 0 and not node["chunked"]:
+                return  # empty file stored as a metadata-only node
+            raise StorageError(
+                f"{label} has no stored messages (part deleted from the "
+                "channel?)")
         async for blob in self._iter_refs(refs, node["encrypted"]):
             yield blob
 
@@ -277,6 +333,11 @@ class TelegramStorage:
             raise StorageError("no channel bound yet")
         dst = self.index.normalize(dst)
         name = dst.rstrip("/").rsplit("/", 1)[-1]
+        if not refs:
+            # zero-byte file: metadata-only copy, nothing to re-send
+            created = self.index.create_file(dst, size=0, mime=node["mime"])
+            self.index.set_file_meta(created["id"], sha256=node["sha256"])
+            return self.index.resolve(dst)
         new_refs = []
         for ref in refs:
             if len(refs) == 1:

@@ -10,6 +10,7 @@ import asyncio
 import hmac
 import logging
 import mimetypes
+import re
 import time
 from datetime import datetime, timezone
 from email.utils import formatdate
@@ -239,8 +240,7 @@ class WebDAVServer:
     async def do_put(self, request, vpath):
         if vpath == "/":
             return self._text(405, "cannot PUT to the root")
-        if request.headers.get("Content-Range"):
-            return self._text(415, "range uploads not supported")
+        content_range = request.headers.get("Content-Range")
         existed = self.index.resolve(vpath)
         if existed is not None and existed["is_dir"]:
             return self._text(409, "a directory exists at that path")
@@ -253,7 +253,24 @@ class WebDAVServer:
                 yield chunk
 
         mime = mimetypes.guess_type(vpath)[0]
-        await self.storage.upload(vpath, body_iter(), mime=mime, parents=True)
+        if content_range:
+            # The Windows WebDAV redirector (net use) writes files as an
+            # empty PUT followed by Content-Range PUTs. Support offset 0
+            # (fresh write) and sequential appends; reject anything else
+            # with a clear message instead of a 500.
+            start, ok = _parse_content_range(content_range)
+            if not ok:
+                return self._text(400,
+                                  "unsupported Content-Range header "
+                                  f"({content_range!r}); only "
+                                  "'bytes <start>-<end>/<total>' works")
+            try:
+                await self.storage.append(vpath, body_iter(), start)
+            except StorageError as exc:
+                return self._text(400, str(exc))
+        else:
+            await self.storage.upload(vpath, body_iter(), mime=mime,
+                                      parents=True)
         if self.storage_index_changed_hook:
             self.storage_index_changed_hook()
         return web.Response(status=204 if existed is not None else 201)
@@ -490,6 +507,22 @@ def _join(base: str, name: str) -> str:
     if base == "/":
         return "/" + name
     return base.rstrip("/") + "/" + name
+
+
+_CONTENT_RANGE_RE = re.compile(
+    r"^bytes\s+(?P<start>\d+)-(?P<end>\d+)/(?P<total>\d+|\*)$", re.IGNORECASE)
+
+
+def _parse_content_range(header: str):
+    """Parse 'bytes <start>-<end>/<total>'; returns (start, ok)."""
+    m = _CONTENT_RANGE_RE.match(header.strip())
+    if not m:
+        return None, False
+    start = int(m.group("start"))
+    end = int(m.group("end"))
+    if end < start:
+        return None, False
+    return start, True
 
 
 class _DavError(Exception):

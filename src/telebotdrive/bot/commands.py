@@ -15,6 +15,7 @@ from ..bot.client import TelegramClient
 from ..index.db import IndexDB, NotFoundError, AlreadyExistsError
 from ..storage.storage import TelegramStorage
 from ..storage.mirror import IndexMirror
+from ..utils.config import normalize_channel_id
 
 __all__ = ["CommandRouter", "human_bytes"]
 
@@ -170,7 +171,7 @@ class CommandRouter:
                 await self._try_bind(chat_id, candidate)
                 return
             try:
-                cid = int(candidate)
+                cid = normalize_channel_id(int(candidate))
             except ValueError:
                 await self.client.send_message(
                     chat_id, "Usage: <code>/bind -1001234567890</code> "
@@ -363,6 +364,11 @@ class CommandRouter:
             return
         name = node["name"]
         if not node["chunked"]:
+            if not node["file_id"]:
+                # zero-byte file: metadata-only node, nothing to re-send
+                await self.client.send_message(
+                    chat_id, f"📄 {html.escape(name)} is empty (0 bytes)")
+                return
             await self.client.send_document_by_id(chat_id, node["file_id"],
                                                   name)
             return
