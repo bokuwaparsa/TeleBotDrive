@@ -459,6 +459,27 @@ def test_webdav_content_range_rejects_bad_headers(dav_env):
 
 
 # --------------------------------------------------------- script hygiene
+def _usable_bash():
+    """Return a bash path that really runs, or None.
+
+    On many Windows machines `bash` in PATH is the WSL stub
+    (C:\\Windows\\System32\\bash.exe); without WSL installed it fails with
+    'wsl: ... execvpe(/bin/bash) failed', which must not fail the suite -
+    the scripts pass bash -n in Git Bash / on Linux CI.
+    """
+    import shutil
+    import subprocess
+    exe = shutil.which("bash")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "-c", "echo ok"], capture_output=True,
+                           text=True, timeout=10)
+    except Exception:
+        return None
+    return exe if r.returncode == 0 and "ok" in r.stdout else None
+
+
 def test_shell_scripts_syntax_and_no_hardcoded_paths():
     import subprocess
     from pathlib import Path
@@ -467,9 +488,10 @@ def test_shell_scripts_syntax_and_no_hardcoded_paths():
     assert {"quickstart_linux.sh", "start-teledrive.sh", "stop-teledrive.sh",
             "mount_linux.sh", "install-systemd.sh"} <= \
         {p.name for p in sh_files}
-    if shutil_which("bash"):
+    bash = _usable_bash()
+    if bash:  # skipped when bash is only the non-functional WSL stub
         for p in sh_files:
-            r = subprocess.run(["bash", "-n", str(p)],
+            r = subprocess.run([bash, "-n", str(p)],
                                capture_output=True, text=True)
             assert r.returncode == 0, f"{p.name}: {r.stderr}"
     forbidden = ("D:\\TeleBotDrive", "LEGION", "10810",
@@ -483,7 +505,53 @@ def test_shell_scripts_syntax_and_no_hardcoded_paths():
         assert p.stat().st_mode & 0o111, f"{p.name} is not executable"
 
 
-def shutil_which(name):
+def test_scripts_ascii_and_line_endings():
+    """Guide v2 rule 0 + bug 1.4/1.5: .bat/.ps1 must be ASCII-only with
+    CRLF (PowerShell 5.1 reads BOM-less files as ANSI and the em dash's
+    0x94 byte acts as a smart closing quote, breaking the parser); .sh
+    must be ASCII-only with LF."""
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    for p in sorted(scripts.iterdir()):
+        if not p.is_file() or p.suffix not in (".bat", ".ps1", ".sh"):
+            continue
+        data = p.read_bytes()
+        bad_bytes = [b for b in data if b > 127]
+        assert not bad_bytes, f"{p.name} contains non-ASCII bytes"
+        crlf = data.count(b"\r\n")
+        bare_lf = data.count(b"\n") - crlf
+        if p.suffix in (".bat", ".ps1"):
+            assert crlf > 0 and bare_lf == 0, \
+                f"{p.name} must use CRLF line endings"
+        else:
+            assert data.count(b"\r") == 0, f"{p.name} must use LF endings"
+
+
+def test_windows_batch_regression_guards():
+    """Static guards for the Windows-tested fixes (guide v2 P2-6): catch
+    regressions without needing cmd.exe."""
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    start = (scripts / "start-teledrive.bat").read_text(
+        encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    # bug 1.1: doubled quotes so cmd /f does not strip them (empty
+    # rclone password -> 401 on every request)
+    assert 'in (\'""%RCLONE%" obscure "%TBDTOKEN%""\')' in start
+    # bug 1.2: idempotent second run - reuse last-drive.txt when mounted
+    assert "last-drive.txt" in start
+    assert "is already mounted" in start
+    stop = (scripts / "stop-teledrive.bat").read_text(
+        encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    # bug 1.3: stop ALL mounts of the remote, no drive-letter filter
+    assert "'*mount telebotdrive*'" in stop
+    assert "-like '*%DRIVE%*'" not in stop
+    win = (scripts / "quickstart_windows.bat").read_text(
+        encoding="utf-8", errors="replace")
+    # bug 2.1: detect the not-set case, not just the word 'channel'
+    assert 'findstr /i /c:"channel: not set"' in win
+
+
+def shutil_which(name):  # kept for backward compatibility
     import shutil
     return shutil.which(name)
 
