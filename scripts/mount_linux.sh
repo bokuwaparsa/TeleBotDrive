@@ -50,7 +50,8 @@ env_value() {
 # --- settings ----------------------------------------------------------------
 HOST="${TELEBOTDRIVE_WEBDAV_HOST:-$(env_value TELEBOTDRIVE_WEBDAV_HOST)}"
 HOST="${HOST:-127.0.0.1}"
-PORT="${TELEBOTDRIVE_PORT:-$(env_value TELEBOTDRIVE_WEBDAV_PORT)}"
+# canonical name first; TELEBOTDRIVE_PORT accepted as legacy alias
+PORT="${TELEBOTDRIVE_WEBDAV_PORT:-${TELEBOTDRIVE_PORT:-$(env_value TELEBOTDRIVE_WEBDAV_PORT)}}"
 PORT="${PORT:-$DEFAULT_PORT}"
 URL="${TELEBOTDRIVE_URL:-http://${HOST}:${PORT}/dav}"
 MOUNTPOINT="${TELEBOTDRIVE_MOUNTPOINT:-$HOME/TeleBotDrive}"
@@ -124,18 +125,25 @@ sudo_run() {
 SERVICE_FILE="$HOME/.config/systemd/user/telebotdrive.service"
 
 install_service() {
-  local venv_py="$REPO_ROOT/.venv/bin/python"
-  [ -x "$venv_py" ] || venv_py="$(command -v python3)"
   mkdir -p "$HOME/.config/systemd/user"
+  # Option B (guide 2.6): the unit runs start-teledrive.sh, so login
+  # auto-start creates the MOUNT too, matching the Windows autostart.
+  # It is a launcher (oneshot + RemainAfterExit): the server runs
+  # detached and rclone stays as a daemon, both inside the unit's cgroup,
+  # so 'systemctl --user stop' stops them again. Restart=on-failure makes
+  # login start retry when the network/VPN is not up yet.
+  # A user unit needs an explicit PATH that finds rclone.
   cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=TeleBotDrive server (Telegram-backed virtual drive)
+Description=TeleBotDrive server + drive mount (Telegram-backed virtual drive)
 After=network-online.target
 
 [Service]
-Type=simple
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$HOME/.cargo/bin
 WorkingDirectory=$REPO_ROOT
-ExecStart=$venv_py -m telebotdrive serve
+ExecStart=/bin/bash $REPO_ROOT/scripts/start-teledrive.sh
 Restart=on-failure
 RestartSec=10
 
@@ -145,9 +153,12 @@ EOF
   systemctl --user daemon-reload
   systemctl --user enable --now telebotdrive.service
   say "Installed and started systemd --user service: telebotdrive.service"
+  say "It starts the server AND mounts the drive at login (start-teledrive.sh)."
   say "Keep it running after logout with:  loginctl enable-linger \$USER"
-  say "Logs: journalctl --user -u telebotdrive -f"
-  say "Disable it with:  ./mount_linux.sh --remove-service"
+  say "Unit status:   systemctl --user status telebotdrive"
+  say "Server logs:   ~/.telebotdrive/serve.out + debug.log"
+  say "Stop it with:  systemctl --user stop telebotdrive  (or scripts/stop-teledrive.sh)"
+  say "Remove it:     ./mount_linux.sh --remove-service"
 }
 
 remove_service() {
@@ -197,7 +208,15 @@ mount_rclone() {
     --vfs-cache-mode writes --dir-cache-time 5s \
     --log-file "$DATA_DIR/rclone.log" --log-level INFO --daemon \
     || fail "rclone mount failed - see $DATA_DIR/rclone.log"
-  sleep 1
+  # FUSE mount can take a moment on slow machines - poll before the test
+  TRIES=0
+  until mountpoint -q "$MOUNTPOINT" 2>/dev/null; do
+    TRIES=$((TRIES + 1))
+    if [ "$TRIES" -ge 30 ]; then
+      fail "mount did not appear within ~15 s - see $DATA_DIR/rclone.log"
+    fi
+    sleep 0.5
+  done
   verify_mount
   printf '%s\n' "$MOUNTPOINT" > "$LAST_MP_FILE"
 }

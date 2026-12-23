@@ -142,6 +142,9 @@ fi
 if printf 'tbd' > "$MOUNTPOINT/.tbd-mount-test" 2>/dev/null \
    && [ "$(cat "$MOUNTPOINT/.tbd-mount-test")" = "tbd" ]; then
   rm -f "$MOUNTPOINT/.tbd-mount-test"
+  # remember the mountpoint so stop-teledrive.sh / mount_linux.sh
+  # --unmount target the right folder (guide 2.5)
+  printf '%s\n' "$MOUNTPOINT" > "$DATA_DIR/last-mountpoint"
   say "TeleDrive is ready at $MOUNTPOINT."
   say "Stop it with:  scripts/stop-teledrive.sh"
 else
