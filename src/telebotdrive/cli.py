@@ -105,7 +105,8 @@ def cmd_put(args) -> int:
     from .storage.storage import TelegramStorage
     from .utils.crypto import CryptoBox
     idx = IndexDB(cfg.db_path, cfg.channel_id)
-    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base)
+    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base,
+                            proxy=cfg.proxy)
     crypto = CryptoBox(cfg.encryption_key if cfg.encrypt else "")
     storage = TelegramStorage(client, idx, cfg.channel_id, cfg.chunk_size,
                               crypto)
@@ -138,7 +139,8 @@ def cmd_get(args) -> int:
     from .storage.storage import TelegramStorage
     from .utils.crypto import CryptoBox
     idx = IndexDB(cfg.db_path, cfg.channel_id)
-    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base)
+    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base,
+                            proxy=cfg.proxy)
     crypto = CryptoBox(cfg.encryption_key if cfg.encrypt else "")
     storage = TelegramStorage(client, idx, cfg.channel_id, cfg.chunk_size,
                               crypto)
@@ -186,7 +188,7 @@ def cmd_sync(args) -> int:
     async def run():
         idx = IndexDB(cfg.db_path, cfg.channel_id)
         client = TelegramClient(cfg.bot_token, cfg.api_base,
-                                cfg.download_base)
+                                cfg.download_base, proxy=cfg.proxy)
         try:
             mirror = IndexMirror(client, idx, cfg.channel_id)
             count = await mirror.restore()
@@ -210,7 +212,7 @@ def cmd_check(args) -> int:
     async def run():
         from .bot.client import TelegramClient
         client = TelegramClient(cfg.bot_token, cfg.api_base,
-                                cfg.download_base)
+                                cfg.download_base, proxy=cfg.proxy)
         try:
             me = await client.get_me()
             print(f"bot: @{me.get('username')} (id {me['id']}) — OK")

@@ -82,6 +82,7 @@ class Config:
     chunk_size: int = 16 * 1024 * 1024  # 16 MiB; < 20 MB Bot API download cap
     api_base: str = "https://api.telegram.org"
     file_base: str = ""  # computed from api_base when empty
+    proxy: str = ""  # optional HTTP proxy for Bot API traffic
 
     webdav_host: str = "127.0.0.1"
     webdav_port: int = 8764
@@ -148,6 +149,7 @@ def load_config(load_env: bool = True) -> Config:
         api_base=_env("TELEBOTDRIVE_API_BASE",
                       "https://api.telegram.org").strip().rstrip("/"),
         file_base=_env("TELEBOTDRIVE_FILE_BASE").strip().rstrip("/"),
+        proxy=_env("TELEBOTDRIVE_PROXY").strip(),
         webdav_host=_env("TELEBOTDRIVE_WEBDAV_HOST", "127.0.0.1").strip(),
         webdav_port=_env_int("TELEBOTDRIVE_WEBDAV_PORT", 8764),
         webdav_token=_env("TELEBOTDRIVE_WEBDAV_TOKEN").strip(),

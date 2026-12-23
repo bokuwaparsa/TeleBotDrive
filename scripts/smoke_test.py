@@ -63,7 +63,8 @@ async def main() -> int:
         print("TELEGRAM_BOT_TOKEN is required")
         return 2
 
-    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base)
+    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base,
+                            proxy=cfg.proxy)
     tmp = Path(os.environ.get("TELEBOTDRIVE_SMOKE_DIR", "/tmp/tbd-smoke"))
     tmp.mkdir(parents=True, exist_ok=True)
     index = IndexDB(tmp / "smoke-index.db", cfg.channel_id)

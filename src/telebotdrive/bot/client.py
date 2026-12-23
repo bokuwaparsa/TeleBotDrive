@@ -35,11 +35,14 @@ class FloodWait(TelegramAPIError):
 
 class TelegramClient:
     def __init__(self, token: str, api_base: str = "https://api.telegram.org",
-                 download_base: str = None):
+                 download_base: str = None, proxy: str = None):
         self.token = token
         self.api_base = api_base.rstrip("/")
         self.download_base = (download_base or
                               f"{self.api_base}/file/bot{token}").rstrip("/")
+        # aiohttp ignores system/env proxies by default, so an explicit
+        # option is required for VPN/proxy setups (TELEBOTDRIVE_PROXY).
+        self.proxy = (proxy or "").strip() or None
         self._session: Optional[aiohttp.ClientSession] = None
 
     # ------------------------------------------------------------- plumbing
@@ -67,7 +70,7 @@ class TelegramClient:
         sess = await self.session()
         url = f"{self.api_base}/bot{self.token}/{method}"
         try:
-            async with sess.post(url, json=params or {},
+            async with sess.post(url, json=params or {}, proxy=self.proxy,
                                  timeout=aiohttp.ClientTimeout(
                                      total=None, sock_connect=30, sock_read=75)
                                  ) as resp:
@@ -102,7 +105,7 @@ class TelegramClient:
         }
         try:
             async with sess.post(
-                    url, json=payload,
+                    url, json=payload, proxy=self.proxy,
                     timeout=aiohttp.ClientTimeout(
                         total=None, sock_connect=30,
                         sock_read=poll_timeout + 30)) as resp:
@@ -139,7 +142,7 @@ class TelegramClient:
         form.add_field("document", AsyncIterablePayload(data),
                        filename=filename)
         try:
-            async with sess.post(url, data=form,
+            async with sess.post(url, data=form, proxy=self.proxy,
                                  timeout=aiohttp.ClientTimeout(
                                      total=None, sock_connect=30,
                                      sock_read=3600)) as resp:
@@ -228,7 +231,8 @@ class TelegramClient:
         url = f"{self.download_base}/{file_path}"
         sess = await self.session()
         try:
-            async with sess.get(url, timeout=aiohttp.ClientTimeout(
+            async with sess.get(url, proxy=self.proxy,
+                                timeout=aiohttp.ClientTimeout(
                     total=None, sock_connect=30, sock_read=3600)) as resp:
                 if resp.status != 200:
                     raise TelegramAPIError(
