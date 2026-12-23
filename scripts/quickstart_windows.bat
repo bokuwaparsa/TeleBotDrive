@@ -100,7 +100,11 @@ if defined TOKEN_PLACEHOLDER (
 rem --- 4/7 doctor ---------------------------------------------------------------
 echo.
 echo [4/7] Diagnosing the installation ...
+rem The doctor exit code is intentionally NOT checked here: a fresh machine
+rem legitimately reports rclone/WinFsp as missing - start-teledrive.bat
+rem (step 5) installs them on demand or prints exact install commands.
 "%VPY%" -m telebotdrive doctor
+echo        ^(missing rclone/WinFsp above is fine - step 5 handles it^)
 echo.
 
 rem --- 5/7 start + mount --------------------------------------------------------
@@ -113,8 +117,20 @@ if errorlevel 1 (
 )
 
 rem --- 6/7 check channel binding ------------------------------------------------
-"%VPY%" -m telebotdrive check | findstr /i "channel" >nul
+set "CHKOUT=%TEMP%\tbd-check-%RANDOM%.txt"
+"%VPY%" -m telebotdrive check > "%CHKOUT%" 2>&1
 if errorlevel 1 (
+  echo.
+  echo [FIX] "telebotdrive check" failed - output:
+  type "%CHKOUT%"
+  del "%CHKOUT%" >nul 2>nul
+  pause
+  exit /b 1
+)
+set "NO_CHANNEL="
+findstr /i /c:"channel: not set" "%CHKOUT%" >nul && set "NO_CHANNEL=1"
+del "%CHKOUT%" >nul 2>nul
+if defined NO_CHANNEL (
   echo.
   echo [6/7] Storage channel: not bound yet.
   echo        1. Create a PRIVATE channel in Telegram ^(e.g. "My Drive"^).

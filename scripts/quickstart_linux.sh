@@ -98,6 +98,9 @@ fi
 # --- 4/7 doctor --------------------------------------------------------------
 say ""
 say "[4/7] Diagnosing the installation ..."
+# the doctor exit code is intentionally ignored here: a fresh machine
+# legitimately reports rclone/FUSE as missing - start-teledrive.sh (step 5)
+# tells the user the exact install commands if they are needed
 "$VPY" -m telebotdrive doctor || true
 say ""
 
@@ -113,8 +116,9 @@ else
 fi
 
 # --- 6/7 channel binding guidance -------------------------------------------
-if "$VPY" -m telebotdrive check 2>/dev/null | grep -qi "channel"; then
-  if "$VPY" -m telebotdrive check 2>/dev/null | grep -qi "not set"; then
+# run check exactly once; show its output when it fails (e.g. bad token)
+if CHECK_OUT="$("$VPY" -m telebotdrive check 2>&1)"; then
+  if printf '%s\n' "$CHECK_OUT" | grep -qi "not set"; then
     say "[6/7] Storage channel: not bound yet."
     say "      1. Create a PRIVATE channel in Telegram (e.g. \"My Drive\")."
     say "      2. Add this bot as an ADMINISTRATOR (post/edit/delete/pin)."
@@ -124,6 +128,9 @@ if "$VPY" -m telebotdrive check 2>/dev/null | grep -qi "channel"; then
   else
     say "[6/7] Storage channel OK."
   fi
+else
+  say "[FIX] 'telebotdrive check' failed - output:"
+  printf '%s\n' "$CHECK_OUT"
 fi
 
 # --- 7/7 summary --------------------------------------------------------------
