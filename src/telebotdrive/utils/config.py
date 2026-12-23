@@ -27,8 +27,13 @@ __all__ = ["Config", "load_config", "load_dotenv", "find_env_file",
 log = logging.getLogger("telebotdrive.config")
 
 
-def find_env_file() -> Optional[Path]:
-    """Locate the .env file to load (see module docstring for the order)."""
+def find_env_file(cwd: Optional[Path] = None,
+                  package_file: Optional[Path] = None) -> Optional[Path]:
+    """Locate the .env file to load (see module docstring for the order).
+
+    ``cwd``/``package_file`` are overridable for tests; production callers
+    use the defaults (current directory / this module's location).
+    """
     explicit = os.environ.get("TELEBOTDRIVE_ENV_FILE", "").strip()
     if explicit:
         p = Path(explicit).expanduser()
@@ -36,10 +41,12 @@ def find_env_file() -> Optional[Path]:
             return p
         log.warning("TELEBOTDRIVE_ENV_FILE=%s does not exist; falling back "
                     "to the standard search", explicit)
-    candidates = [Path.cwd() / ".env"]
+    base_cwd = cwd or Path.cwd()
+    base_pkg = package_file or Path(__file__).resolve()
+    candidates = [base_cwd / ".env"]
     # project root: nearest ancestor with pyproject.toml, for the cwd and
     # for the installed package location
-    for base in (Path.cwd(), Path(__file__).resolve()):
+    for base in (base_cwd, base_pkg):
         for parent in [base, *base.parents]:
             if (parent / "pyproject.toml").is_file():
                 candidates.append(parent / ".env")
@@ -197,9 +204,15 @@ class Config:
         return problems
 
 
-def load_config(load_env: bool = True) -> Config:
-    """Build a :class:`Config` from the environment (plus discovered .env)."""
-    env_file = find_env_file() if load_env else None
+def load_config(load_env: bool = True, cwd: Optional[Path] = None,
+                package_file: Optional[Path] = None) -> Config:
+    """Build a :class:`Config` from the environment (plus discovered .env).
+
+    ``cwd``/``package_file`` are passed through to :func:`find_env_file`
+    (test overloads).
+    """
+    env_file = (find_env_file(cwd=cwd, package_file=package_file)
+                if load_env else None)
     loaded = load_dotenv(env_file) if env_file else {}
     if env_file:
         log.debug("loaded .env file: %s (%d keys)", env_file, len(loaded))

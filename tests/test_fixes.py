@@ -1,0 +1,396 @@
+"""Tests for the fixes from real-world Windows testing:
+
+- .env discovery (TELEBOTDRIVE_ENV_FILE → cwd → project root → home)
+- channel id normalization (-100 prefix)
+- zero-byte files (metadata-only nodes, storage + WebDAV)
+- Content-Range PUT support (fresh write + sequential append, clear 400s)
+- replace cleanup (old channel messages deleted on overwrite)
+- proxy wiring (TELEBOTDRIVE_PROXY → TelegramClient)
+- doctor checks
+"""
+
+import base64
+import socket
+
+import aiohttp
+import pytest
+
+from conftest import Env, run
+from telebotdrive.utils.config import find_env_file, load_dotenv, \
+    normalize_channel_id
+
+
+# ---------------------------------------------------------------- env file
+def test_find_env_file_explicit(monkeypatch, tmp_path):
+    envfile = tmp_path / "custom.env"
+    envfile.write_text("TELEGRAM_BOT_TOKEN=111:AAA\n", encoding="utf-8")
+    monkeypatch.setenv("TELEBOTDRIVE_ENV_FILE", str(envfile))
+    monkeypatch.chdir(tmp_path)
+    assert find_env_file() == envfile
+
+
+def test_find_env_file_cwd(monkeypatch, tmp_path):
+    (tmp_path / ".env").write_text("TELEGRAM_BOT_TOKEN=222:BBB\n",
+                                   encoding="utf-8")
+    monkeypatch.delenv("TELEBOTDRIVE_ENV_FILE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert find_env_file() == tmp_path / ".env"
+
+
+def test_find_env_file_project_root(monkeypatch, tmp_path):
+    # .env lives at the project root (pyproject.toml ancestor), cwd is a
+    # subdirectory — simulates Windows auto-start from System32
+    root = tmp_path / "project"
+    sub = root / "deep" / "sub"
+    sub.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]\nname='x'\n",
+                                         encoding="utf-8")
+    (root / ".env").write_text("TELEGRAM_BOT_TOKEN=333:CCC\n",
+                               encoding="utf-8")
+    monkeypatch.delenv("TELEBOTDRIVE_ENV_FILE", raising=False)
+    monkeypatch.chdir(sub)
+    assert find_env_file() == root / ".env"
+
+
+def test_find_env_file_home_fallback(monkeypatch, tmp_path):
+    empty = tmp_path / "empty-cwd"
+    empty.mkdir()
+    monkeypatch.delenv("TELEBOTDRIVE_ENV_FILE", raising=False)
+    fake_home = tmp_path / "home"
+    (fake_home / ".telebotdrive").mkdir(parents=True)
+    (fake_home / ".telebotdrive" / ".env").write_text("A=1\n")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    # isolate from the real repo: no cwd .env, no package-root .env
+    from telebotdrive.utils.config import find_env_file
+    found = find_env_file(cwd=empty, package_file=tmp_path / "pkg" / "x.py")
+    assert found == fake_home / ".telebotdrive" / ".env"
+
+
+def test_load_dotenv_does_not_override_real_env(monkeypatch, tmp_path):
+    envfile = tmp_path / ".env"
+    envfile.write_text("TELEBOTDRIVE_TEST_VAR=from-file\n", encoding="utf-8")
+    monkeypatch.setenv("TELEBOTDRIVE_TEST_VAR", "from-env")
+    loaded = load_dotenv(envfile)
+    assert "TELEBOTDRIVE_TEST_VAR" not in loaded
+    import os
+    assert os.environ["TELEBOTDRIVE_TEST_VAR"] == "from-env"
+
+
+def test_load_config_normalizes_positive_channel_id(monkeypatch, tmp_path):
+    envfile = tmp_path / ".env"
+    envfile.write_text(
+        "TELEGRAM_BOT_TOKEN=123:ABCDEF\n"
+        "TELEBOTDRIVE_CHANNEL_ID=5748273097\n", encoding="utf-8")
+    monkeypatch.setenv("TELEBOTDRIVE_ENV_FILE", str(envfile))
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEBOTDRIVE_CHANNEL_ID", raising=False)
+    from telebotdrive.utils.config import load_config
+    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    assert cfg.channel_id == -1005748273097
+    assert cfg.env_file == envfile
+
+
+def test_normalize_channel_id():
+    assert normalize_channel_id(5748273097) == -1005748273097
+    assert normalize_channel_id(1234567890) == -1001234567890
+    assert normalize_channel_id(-1005748273097) == -1005748273097
+    assert normalize_channel_id(-99999) == -99999
+
+
+def test_bind_accepts_positive_channel_id(env):
+    msg = {"message_id": 1, "chat": {"id": 777, "type": "private"},
+           "text": "/bind 5748273097"}
+    run(env.router.handle_update({"update_id": 1, "message": msg}))
+    assert env.storage.chat_id == -1005748273097
+
+
+# ------------------------------------------------------------- zero bytes
+def test_zero_byte_file_storage(env):
+    node = run(env.storage.upload("/nothing.txt", b""))
+    assert node["size"] == 0
+    assert node["chunked"] == 0
+    assert node["file_id"] is None
+    assert len(env.client.docs) == 0          # nothing sent to Telegram
+    out = bytearray()
+    async def go():
+        async for c in env.storage.download_stream("/nothing.txt"):
+            out.extend(c)
+    run(go())
+    assert bytes(out) == b""
+
+
+def test_zero_byte_copy_and_get(env):
+    run(env.storage.upload("/e1.txt", b""))
+    run(env.storage.copy_path("/e1.txt", "/e2.txt"))
+    n2 = env.index.resolve("/e2.txt")
+    assert n2["size"] == 0 and n2["chunked"] == 0
+    # /get on an empty file must reply with a message, not crash
+    msg = {"message_id": 1, "chat": {"id": 777, "type": "private"},
+           "text": "/get /e2.txt"}
+    run(env.router.handle_update({"update_id": 1, "message": msg}))
+    assert any("empty (0 bytes)" in o for o in env.client.outbox)
+
+
+# --------------------------------------------- replace + ranged operations
+def test_replace_deletes_old_messages(env):
+    data1 = b"version one" * 1000
+    data2 = b"version two" * 500
+    run(env.storage.upload("/doc.txt", data1))
+    old_mids = set(env.client.messages.keys())
+    assert len(old_mids) == 1
+    run(env.storage.upload("/doc.txt", data2))
+    assert set(env.client.messages.keys()).isdisjoint(old_mids)
+    out = bytearray()
+    async def go():
+        async for c in env.storage.download_stream("/doc.txt"):
+            out.extend(c)
+    run(go())
+    assert bytes(out) == data2
+
+
+def test_append_sequential(env):
+    run(env.storage.upload("/log.txt", b"line1\n"))
+    run(env.storage.append("/log.txt", b"line2\n", 6))
+    out = bytearray()
+    async def go():
+        async for c in env.storage.download_stream("/log.txt"):
+            out.extend(c)
+    run(go())
+    assert bytes(out) == b"line1\nline2\n"
+
+
+def test_append_rejects_non_sequential(env):
+    run(env.storage.upload("/f.bin", b"0123456789"))
+    try:
+        run(env.storage.append("/f.bin", b"xx", 4))
+        assert False, "expected StorageError"
+    except Exception as exc:
+        assert "non-sequential" in str(exc) or "offset" in str(exc)
+
+
+# -------------------------------------------------------- proxy wiring
+def test_proxy_config_wiring(monkeypatch, tmp_path):
+    from telebotdrive.bot.client import TelegramClient
+    c = TelegramClient("1:TOK", proxy="http://127.0.0.1:10810")
+    assert c.proxy == "http://127.0.0.1:10810"
+    c2 = TelegramClient("1:TOK", proxy="  ")
+    assert c2.proxy is None
+    c3 = TelegramClient("1:TOK")
+    assert c3.proxy is None
+
+
+def test_config_reads_proxy(monkeypatch, tmp_path):
+    envfile = tmp_path / ".env"
+    envfile.write_text(
+        "TELEGRAM_BOT_TOKEN=123:ABCDEF\n"
+        "TELEBOTDRIVE_PROXY=http://127.0.0.1:10810\n", encoding="utf-8")
+    monkeypatch.setenv("TELEBOTDRIVE_ENV_FILE", str(envfile))
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEBOTDRIVE_PROXY", raising=False)
+    from telebotdrive.utils.config import load_config
+    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    assert cfg.proxy == "http://127.0.0.1:10810"
+
+
+# --------------------------------------------------------------- doctor
+def test_doctor_offline_checks(monkeypatch, tmp_path):
+    from telebotdrive import doctor
+    from telebotdrive.utils.config import load_config
+    envfile = tmp_path / ".env"
+    envfile.write_text(
+        "TELEGRAM_BOT_TOKEN=1234567890:ABCDEF0123456789abcdef0123456789\n",
+        encoding="utf-8")
+    monkeypatch.setenv("TELEBOTDRIVE_ENV_FILE", str(envfile))
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    cfg.webdav_port = _free_port()
+    results = run(doctor.run_checks(cfg, offline=True))
+    by_name = {r.name: r for r in results}
+    assert by_name["python"].status == "OK"
+    assert by_name["dep:aiohttp"].status == "OK"
+    assert by_name["bot token"].status == "OK"
+    assert by_name["telegram api"].status == "WARN"  # skipped offline
+    assert doctor.doctor_exit_code(results) in (0, 1)
+
+
+def test_doctor_flags_missing_token(monkeypatch, tmp_path):
+    from telebotdrive import doctor
+    from telebotdrive.utils.config import load_config
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEBOTDRIVE_ENV_FILE", raising=False)
+    monkeypatch.delenv("TELEBOTDRIVE_WEBDAV_TOKEN", raising=False)
+    # isolated search paths so no real repo .env leaks in
+    cfg = load_config(cwd=tmp_path, package_file=tmp_path / "pkg" / "x.py")
+    results = run(doctor.run_checks(cfg, offline=True))
+    tok = next(r for r in results if r.name == "bot token")
+    assert tok.status == "FIX"
+    assert doctor.doctor_exit_code(results) == 1
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# ------------------------------------------- WebDAV zero-byte + ranges
+TOKEN = "rangetest"
+AUTH = {"Authorization": "Basic " + base64.b64encode(
+    f"telebotdrive:{TOKEN}".encode()).decode()}
+
+
+@pytest.fixture()
+def dav_env(tmp_path):
+    from telebotdrive.webdav.server import WebDAVServer
+    env = Env(tmp_path)
+    server = WebDAVServer(env.index, env.storage, "127.0.0.1", _free_port(),
+                          token=TOKEN)
+    yield env, server
+    env.close()
+
+
+def _base(server):
+    return f"http://127.0.0.1:{server.port}{server.mount_path}"
+
+
+def test_webdav_zero_byte_put_get(dav_env):
+    env, server = dav_env
+
+    async def go():
+        await server.start()
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.put(_base(server) + "/empty.bin", headers=AUTH,
+                                 data=b"") as r:
+                    assert r.status == 201
+                async with s.get(_base(server) + "/empty.bin",
+                                 headers=AUTH) as r:
+                    assert r.status == 200
+                    assert await r.read() == b""
+                # the redirector pattern: empty PUT then a ranged full write
+                h = dict(AUTH)
+                h["Content-Range"] = "bytes 0-4/5"
+                async with s.put(_base(server) + "/empty.bin", headers=h,
+                                 data=b"hello") as r:
+                    assert r.status == 204
+                async with s.get(_base(server) + "/empty.bin",
+                                 headers=AUTH) as r:
+                    assert await r.read() == b"hello"
+        finally:
+            await server.stop()
+
+    run(go())
+
+
+def test_webdav_content_range_append_flow(dav_env):
+    """Simulates the Windows redirector: empty PUT → ranged chunks."""
+    env, server = dav_env
+
+    async def go():
+        await server.start()
+        try:
+            base = _base(server)
+            async with aiohttp.ClientSession() as s:
+                h = dict(AUTH)
+                h["Content-Range"] = "bytes 0-3/10"
+                async with s.put(base + "/r.bin", headers=h,
+                                 data=b"AAAA") as r:
+                    assert r.status == 201
+                h["Content-Range"] = "bytes 4-7/10"
+                async with s.put(base + "/r.bin", headers=h,
+                                 data=b"BBBB") as r:
+                    assert r.status == 204
+                h["Content-Range"] = "bytes 8-9/10"
+                async with s.put(base + "/r.bin", headers=h,
+                                 data=b"CC") as r:
+                    assert r.status == 204
+                async with s.get(base + "/r.bin", headers=AUTH) as r:
+                    assert await r.read() == b"AAAABBBBCC"
+        finally:
+            await server.stop()
+
+    run(go())
+
+
+def test_webdav_content_range_rejects_bad_headers(dav_env):
+    env, server = dav_env
+
+    async def go():
+        await server.start()
+        try:
+            base = _base(server)
+            async with aiohttp.ClientSession() as s:
+                async with s.put(base + "/x.bin", headers=AUTH, data=b"abc") as r:
+                    assert r.status == 201
+                # non-sequential offset
+                h = dict(AUTH)
+                h["Content-Range"] = "bytes 99-100/200"
+                async with s.put(base + "/x.bin", headers=h,
+                                 data=b"zz") as r:
+                    assert r.status == 400
+                    assert "non-sequential" in await r.text()
+                # malformed header
+                h["Content-Range"] = "wibble 1-2/3"
+                async with s.put(base + "/x.bin", headers=h,
+                                 data=b"zz") as r:
+                    assert r.status == 400
+                    assert "unsupported Content-Range" in await r.text()
+        finally:
+            await server.stop()
+
+    run(go())
+
+
+# --------------------------------------------------------- script hygiene
+def test_shell_scripts_syntax_and_no_hardcoded_paths():
+    import subprocess
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    sh_files = sorted(scripts.glob("*.sh"))
+    assert {"quickstart_linux.sh", "start-teledrive.sh", "stop-teledrive.sh",
+            "mount_linux.sh", "install-systemd.sh"} <= \
+        {p.name for p in sh_files}
+    if shutil_which("bash"):
+        for p in sh_files:
+            r = subprocess.run(["bash", "-n", str(p)],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, f"{p.name}: {r.stderr}"
+    forbidden = ("D:\\TeleBotDrive", "LEGION", "10810",
+                 "C:\\Users\\LEGION")
+    for p in scripts.iterdir():
+        if p.is_file() and p.suffix in (".sh", ".bat", ".ps1", ".py"):
+            text = p.read_text(encoding="utf-8", errors="replace")
+            for bad in forbidden:
+                assert bad not in text, f"{p.name} hardcodes {bad}"
+    for p in sh_files:
+        assert p.stat().st_mode & 0o111, f"{p.name} is not executable"
+
+
+def shutil_which(name):
+    import shutil
+    return shutil.which(name)
+
+
+def test_windows_scripts_exist_and_structured():
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    bat = (scripts / "quickstart_windows.bat").read_text(encoding="utf-8",
+                                                        errors="replace")
+    for marker in ("quickstart", ".venv", "TELEGRAM_BOT_TOKEN",
+                   "start-teledrive.bat", "telebotdrive"):
+        assert marker.lower() in bat.lower()
+    start = (scripts / "start-teledrive.bat").read_text(encoding="utf-8",
+                                                        errors="replace")
+    # reads .env, waits for proxy, waits for port, mounts via rclone
+    for marker in (".env", "TELEBOTDRIVE_PROXY", "Get-NetTCPConnection",
+                   "rclone", "obscure", "session-token"):
+        assert marker in start
+    stop = (scripts / "stop-teledrive.bat").read_text(encoding="utf-8",
+                                                      errors="replace")
+    assert "mount telebotdrive" in stop  # targeted kill, not all rclone
+    ps1 = (scripts / "mount_windows.ps1").read_text(encoding="utf-8",
+                                                    errors="replace")
+    assert "& $rclone obscure $token" in ps1      # fixed call operator
+    assert "Get-EnvValue" in ps1                  # .env aware
+    assert '"*mount telebotdrive*"' in ps1        # targeted unmount kill

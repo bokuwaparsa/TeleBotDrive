@@ -453,8 +453,10 @@ TELEBOTDRIVE_CHUNK_SIZE=1073741824        # 1 GiB parts
 
 ```bash
 pip install -r requirements.txt pytest
-pytest                      # 63 tests: index ops, chunk reassembly,
-                            # WebDAV (real HTTP), bot commands, mirror
+pytest                      # 85 tests: index ops, chunk reassembly,
+                            # WebDAV (real HTTP, incl. zero-byte +
+                            # Content-Range PUTs), bot commands, mirror,
+                            # .env discovery, doctor, script hygiene
 ```
 
 The suite runs fully offline against an in-memory fake of the Bot API.
