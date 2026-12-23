@@ -54,8 +54,10 @@ works with a plain **Telegram bot** directly.
 - **Telegram as the storage backend** — every file becomes a document
   message in a private channel only you and the bot can see.
 - **Mountable as a native drive** — built-in WebDAV server on
-  `127.0.0.1` with a per-session token; mount with `net use` (Windows),
-  davfs2 (Linux) or rclone (+WinFsp/FUSE) everywhere.
+  `127.0.0.1` with a persisted session token; mount with rclone
+  (+WinFsp/FUSE — recommended) or `net use`/davfs2 everywhere. One-command
+  quick-start scripts for Windows and Linux; the server mounts the drive
+  even when Telegram is unreachable (VPN down) and reconnects later.
 - **Full file operations** — upload, download, list, rename, delete, move,
   copy, create/delete folders; streaming downloads (parts are reassembled
   on the fly, not buffered to disk).
@@ -69,7 +71,10 @@ works with a plain **Telegram bot** directly.
 - **Optional AES-256-GCM client-side encryption** — off by default, per-part
   encryption with scrypt-derived keys.
 - **Local Bot API server support** — flip two env vars to unlock 2 GB parts.
-- **Logging to `debug.log`**, token-scrubbed.
+- **Logging to `debug.log`**, token-scrubbed; `telebotdrive doctor`
+  diagnoses python/deps/env/proxy/telegram/mounts in one shot.
+- **Proxy-friendly** — `TELEBOTDRIVE_PROXY` for networks where Telegram is
+  only reachable through a local VPN HTTP proxy.
 
 ## How it works
 
@@ -115,6 +120,33 @@ file  ──split──▶ 16 MiB chunks ──(AES-256-GCM, optional)──▶ 
 
 ## Quick start
 
+### One command (recommended)
+
+**Windows** — double-click or run in `cmd`:
+
+```bat
+scripts\quickstart_windows.bat
+```
+
+That single command: finds Python → creates `.venv` + installs
+dependencies → creates `.env` and asks for your bot token → runs
+`telebotdrive doctor` → starts the server hidden → installs rclone/WinFsp
+if needed → mounts the drive (default `T:`) → verifies read/write.
+Daily use: `scripts\start-teledrive.bat` / `scripts\stop-teledrive.bat`;
+auto-start at login: `scripts\install-autostart.bat`.
+
+**Linux/macOS:**
+
+```bash
+bash scripts/quickstart_linux.sh        # add --no-mount for server only
+```
+
+Daily use: `scripts/start-teledrive.sh` / `scripts/stop-teledrive.sh`;
+auto-start at login: `scripts/install-systemd.sh` (systemd `--user` unit,
+then `loginctl enable-linger $USER`).
+
+### Manual steps
+
 ```bash
 # 1. get the code
 git clone https://github.com/bokuwaparsa/TeleBotDrive.git
@@ -128,20 +160,28 @@ pip install -e .          # optional: provides the `telebotdrive` command
 cp .env.example .env
 #   → put your bot token into TELEGRAM_BOT_TOKEN
 
-# 4. run
+# 4. check your setup (env, proxy, telegram, mounts)
+telebotdrive doctor
+
+# 5. run
 telebotdrive serve
 # or: python -m telebotdrive serve
 
-# 5. in Telegram: create a private channel, add the bot as admin,
+# 6. in Telegram: create a private channel, add the bot as admin,
 #    then send /bind to the bot (see next section)
 
-# 6. mount (Linux)                    # mount (Windows, PowerShell)
+# 7. mount (Linux)                    # mount (Windows, PowerShell)
 ./scripts/mount_linux.sh              # .\scripts\mount_windows.ps1
 ```
 
+The `.env` file is found even when you start from another folder: the
+search order is `TELEBOTDRIVE_ENV_FILE` → `./.env` → the project root
+(`pyproject.toml` ancestor) → `~/.telebotdrive/.env`.
+
 On first run TeleBotDrive prints the WebDAV URL and the session token
-(also written to `~/.telebotdrive/session-token`); send `/token` to the bot
-any time to retrieve them.
+(generated **once** and persisted at `~/.telebotdrive/session-token` —
+delete that file to rotate it); send `/token` to the bot any time to
+retrieve them.
 
 ## Create the bot (@BotFather)
 
@@ -169,7 +209,7 @@ any time to retrieve them.
    | Method | How |
    |---|---|
    | Forward | Forward **any message from the channel** to the bot in a private chat |
-   | Numeric ID | Send `/bind -1001234567890` (the channel id; find it with [@username_to_id_bot](https://t.me/username_to_id_bot) or by forwarding once) |
+   | Numeric ID | Send `/bind -1001234567890` (a positive id like `5748273097` is accepted and normalized to the required `-100…` form automatically) |
    | In-channel | Post `/bind` inside the channel itself |
    | Env var | Put `TELEBOTDRIVE_CHANNEL_ID=-100…` into `.env` and restart |
 
@@ -180,46 +220,55 @@ any time to retrieve them.
 
 Start the server first (`telebotdrive serve`), then use **one** of:
 
-### A) Built-in WebDAV redirector (`net use` — no extra software)
-
-```powershell
-# one-time: enable the WebClient service (admin PowerShell)
-Set-Service WebClient -StartupType Automatic
-Start-Service WebClient
-
-# mount
-net use T: http://127.0.0.1:8764/dav /user:telebotdrive <session-token> /persistent:yes
-```
-
-> **Port note:** the Windows WebDAV redirector officially supports ports
-> **80 and 443** only. If `net use` against port 8764 fails, start the
-> server on port 80 (`telebotdrive serve --port 80`) and mount
-> `http://127.0.0.1:80/dav`, or use method B (recommended anyway).
-
-### B) rclone + WinFsp (recommended — faster, reliable, large files)
+### A) rclone + WinFsp (recommended — works on any port, reliable, large files)
 
 1. Install [WinFsp](https://winfsp.dev/rel/) and
-   [rclone](https://rclone.org/install/).
+   [rclone](https://rclone.org/install/) (`winget install WinFsp.WinFsp`
+   and `winget install Rclone.Rclone`).
 2. `rclone config` → `n` → name `tbdrive` → type `webdav` →
    url `http://127.0.0.1:8764/dav` → vendor `other` →
    user `telebotdrive` → pass `<session-token>`.
 3. Mount:
 
 ```powershell
-rclone mount tbdrive: T: --vfs-cache-mode writes
+rclone mount tbdrive: T: --vfs-cache-mode writes --dir-cache-time 5s
 ```
 
-### Helper script
+Or let the helper script do steps 1–3 (it installs rclone/WinFsp, reads
+host/port/token from `.env`, waits for the server, mounts and verifies):
 
 ```powershell
-.\scripts\mount_windows.ps1                 # auto: rclone if present, else net use
-.\scripts\mount_windows.ps1 -DriveLetter X: -Port 80 -Method netuse
-.\scripts\mount_windows.ps1 -Method rclone
+.\scripts\mount_windows.ps1                  # rclone mount, drive T:
+.\scripts\mount_windows.ps1 -DriveLetter X:  # other letter (auto-picks a free one)
 .\scripts\mount_windows.ps1 -Unmount
 ```
 
-The token is picked up from `-Token`, `TELEBOTDRIVE_WEBDAV_TOKEN`, or
-`%USERPROFILE%\.telebotdrive\session-token` automatically.
+### B) Built-in WebDAV redirector (`net use` — experimental, no extra software)
+
+```powershell
+# one-time: enable the WebClient service (admin PowerShell)
+Set-Service WebClient -StartupType Automatic
+Start-Service WebClient
+# one-time: allow Basic auth over plain HTTP
+Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters" -Name BasicAuthLevel -Value 2
+Restart-Service WebClient
+
+# mount (port 80 or 443 only!)
+telebotdrive serve --port 80
+net use T: http://127.0.0.1:80/dav /user:telebotdrive <session-token> /persistent:yes
+```
+
+> **Notes on `net use`:** the redirector officially supports ports **80 and
+> 443** only, needs `BasicAuthLevel = 2` for HTTP Basic auth, and writes
+> files through an empty PUT followed by `Content-Range` PUTs — TeleBotDrive
+> supports all of that (zero-byte files included), but appends re-upload the
+> file each time, so writes are slower than with rclone. **Prefer rclone +
+> WinFsp**; the script enables this path with
+> `.\scripts\mount_windows.ps1 -Method netuse -Port 80`.
+
+The token is picked up from `-Token`, `TELEBOTDRIVE_WEBDAV_TOKEN`, the
+repo `.env`, or `%USERPROFILE%\.telebotdrive\session-token` automatically.
+It is never printed to the console or logs.
 
 ## Mounting on Linux
 
@@ -248,14 +297,20 @@ rclone mount tbdrive: ~/TeleBotDrive --vfs-cache-mode writes --daemon
 ### Helper script
 
 ```bash
-./scripts/mount_linux.sh                    # davfs2 with auto-setup
-./scripts/mount_linux.sh --rclone           # rclone + FUSE
+./scripts/mount_linux.sh                    # rclone if available, else davfs2
+./scripts/mount_linux.sh --rclone           # rclone + FUSE (recommended)
+./scripts/mount_linux.sh --davfs2           # davfs2 fallback
 ./scripts/mount_linux.sh /mnt/tbd           # custom mountpoint
 ./scripts/mount_linux.sh --unmount
+./scripts/mount_linux.sh --install-service  # systemd --user unit (auto-start)
 ```
 
-The token is picked up from `TELEBOTDRIVE_WEBDAV_TOKEN` or
-`~/.telebotdrive/session-token` automatically. (macOS works via rclone too.)
+The script reads host/port/token from the repo `.env`, waits for the
+server before mounting, updates `~/.davfs2/secrets` when the token
+rotates, and verifies the mount with a write/read test. The token is
+picked up from `TELEBOTDRIVE_WEBDAV_TOKEN` or
+`~/.telebotdrive/session-token` automatically. (macOS works via rclone
++ FUSE for Mac; davfs2 is Linux-only.)
 
 ## Bot command reference
 
@@ -338,6 +393,7 @@ TELEBOTDRIVE_ENCRYPTION_KEY=a-long-passphrase-only-you-know
 ```
 telebotdrive serve [--host H] [--port P] [--token TOK] [--no-mirror]
 telebotdrive token            # show/create the WebDAV session token
+telebotdrive doctor [--offline]    # diagnose the whole installation
 telebotdrive ls [path]        # list the index from the shell
 telebotdrive put <local> <vpath>   # upload a local file (chunked)
 telebotdrive get <vpath> <local>   # download + verify sha256
@@ -349,27 +405,32 @@ telebotdrive mount-info       # mount instructions for this OS
 
 ## Configuration reference
 
-All settings are environment variables (or `.env` next to the working
-directory — see [.env.example](.env.example)):
+All settings are environment variables (or `.env` — the search order is
+`TELEBOTDRIVE_ENV_FILE` → `./.env` → project root →
+`~/.telebotdrive/.env`; see [.env.example](.env.example)):
 
 | Variable | Default | Description |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | — | **required** bot token |
-| `TELEBOTDRIVE_CHANNEL_ID` | — | bound channel id (set automatically by `/bind`) |
+| `TELEBOTDRIVE_CHANNEL_ID` | — | bound channel id (set automatically by `/bind`; positive ids are normalized to `-100…`) |
 | `TELEBOTDRIVE_OWNER_ID` | first `/bind` user | Telegram user id allowed to use commands |
 | `TELEBOTDRIVE_CHUNK_SIZE` | `16777216` | part size in bytes (16 MiB) |
 | `TELEBOTDRIVE_API_BASE` | `https://api.telegram.org` | Bot API base (local server: `http://127.0.0.1:8081`) |
 | `TELEBOTDRIVE_FILE_BASE` | derived | download base (`<api_base>/file/bot<token>`) |
+| `TELEBOTDRIVE_PROXY` | — | optional HTTP proxy for Bot API traffic (e.g. `http://127.0.0.1:10810`); aiohttp ignores system proxies, so this must be set explicitly when a VPN proxy is required |
+| `TELEBOTDRIVE_ENV_FILE` | — | explicit `.env` path (overrides the discovery order) |
 | `TELEBOTDRIVE_WEBDAV_HOST` | `127.0.0.1` | bind address (keep loopback!) |
-| `TELEBOTDRIVE_WEBDAV_PORT` | `8764` | WebDAV port |
-| `TELEBOTDRIVE_WEBDAV_TOKEN` | random per session | fixed session token |
+| `TELEBOTDRIVE_WEBDAV_PORT` | `8764` | WebDAV port (rclone works on any port; Windows `net use` needs 80/443) |
+| `TELEBOTDRIVE_WEBDAV_TOKEN` | generated once, persisted | WebDAV basic-auth token (`<data_dir>/session-token`) |
 | `TELEBOTDRIVE_ENCRYPT` | `0` | `1` = AES-256-GCM client-side encryption |
 | `TELEBOTDRIVE_ENCRYPTION_KEY` | — | passphrase for key derivation |
 | `TELEBOTDRIVE_INDEX_MIRROR` | `1` | pin the index to the channel |
 | `TELEBOTDRIVE_DATA_DIR` | `~/.telebotdrive` | state directory (`index.db`, `debug.log`, `session-token`) |
 | `TELEBOTDRIVE_LOG_LEVEL` | `DEBUG` (file) | console level for `debug.log` companion |
 
-State layout: `~/.telebotdrive/{index.db, session-token, debug.log}`.
+State layout: `~/.telebotdrive/{index.db, session-token, debug.log,
+serve.out, rclone.log, last-mountpoint}` (the last three are created by
+the start scripts).
 
 ## Running a local Bot API server
 
@@ -418,11 +479,64 @@ running, or use the rclone + WinFsp method (recommended).
 </details>
 
 <details>
+<summary><b><code>net use</code> auth fails on plain HTTP</b></summary>
+
+The WebClient service allows Basic auth over HTTPS only by default
+(`BasicAuthLevel = 1`). As admin:
+<code>Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters" -Name BasicAuthLevel -Value 2</code>
+then `Restart-Service WebClient`. Or just use rclone + WinFsp.
+</details>
+
+<details>
+<summary><b>Files copied with <code>net use</code> stay at 0 bytes / writes are slow</b></summary>
+
+The redirector writes via an empty PUT plus sequential `Content-Range`
+PUTs; TeleBotDrive supports both, but each ranged append re-uploads the
+file, so writing through `net use` is slow by design. Use rclone +
+WinFsp for real workloads.
+</details>
+
+<details>
+<summary><b>Telegram is blocked on this network / server exits at boot</b></summary>
+
+Set `TELEBOTDRIVE_PROXY=http://127.0.0.1:<port>` (aiohttp ignores system
+proxies, so it must be explicit) and keep the VPN on. Since v1.1 the
+WebDAV server starts **before** Telegram: the drive mounts immediately
+and the bot connects in the background with retry/backoff — boot order no
+longer matters, but writes need a working Telegram connection.
+</details>
+
+<details>
+<summary><b><code>getChat</code> says the channel was not found</b></summary>
+
+Channel ids need the `-100` prefix (`-1005748273097`, not
+`5748273097`). `/bind` and `TELEBOTDRIVE_CHANNEL_ID` normalize positive
+ids automatically; a manual `.env` edit should use the `-100…` form.
+</details>
+
+<details>
+<summary><b><code>.env</code> not found when started from another folder</b></summary>
+
+The search order is `TELEBOTDRIVE_ENV_FILE` → `./.env` → project root
+(`pyproject.toml` ancestor) → `~/.telebotdrive/.env`. Set
+`TELEBOTDRIVE_ENV_FILE` to an explicit path for exotic setups.
+</details>
+
+<details>
+<summary><b>rclone logs "symlinks not supported without the --links flag"</b></summary>
+
+Harmless noise printed once by rclone's local backend while preparing the
+mount; it does not affect the drive. Ignore it (the mount works), or keep
+the log at INFO level as the scripts do.
+</details>
+
+<details>
 <summary><b>davfs2 mount fails or is very slow</b></summary>
 
 Put `use_locks 0` in `~/.davfs2/davfs2.conf` (the script does it), make sure
-`~/.davfs2/secrets` is `chmod 600`, and mount with the full URL. For heavy
-use prefer rclone + FUSE.
+`~/.davfs2/secrets` is `chmod 600` (and re-run the script after a token
+rotation — it updates the stored line), and mount with the full URL. For
+heavy use prefer rclone + FUSE.
 </details>
 
 <details>
@@ -477,6 +591,8 @@ channel messages can be cleaned by hand. Deleting recent messages works.
 
 - Random-access writes to chunked files are not supported (mounts use
   full-file reads/writes; enable `--vfs-cache-mode writes` with rclone).
+  Ranged writes through the Windows redirector work as sequential appends
+  (each append re-uploads the file).
 - Telegram stores files as-is; per-file retention is Telegram's.
 - The index is per-machine until synced via the pinned mirror; simultaneous
   writes from two machines can race (last mirror push wins).
@@ -488,19 +604,30 @@ channel messages can be cleaned by hand. Deleting recent messages works.
 ```
 telebotdrive/
 ├── src/telebotdrive/
-│   ├── bot/          # Bot API client + command router (long polling)
-│   ├── webdav/       # WebDAV server (PROPFIND/GET/PUT/MKCOL/COPY/MOVE/LOCK)
+│   ├── bot/          # Bot API client (proxy-aware) + command router
+│   ├── webdav/       # WebDAV server (PROPFIND/GET/PUT incl. Content-Range,
+│   │                 # MKCOL/COPY/MOVE/LOCK, zero-byte files)
 │   ├── index/        # SQLite index (paths ↔ message_id/file_id, mirror JSON)
-│   ├── storage/      # chunked upload/download, index mirror
+│   ├── storage/      # chunked upload/download, append, index mirror
 │   ├── mount/        # mounting instructions helper
-│   ├── utils/        # config (.env), AES-256-GCM crypto, logging
-│   ├── app.py        # serve: poller + WebDAV + mirror
-│   └── cli.py        # telebotdrive CLI
+│   ├── utils/        # config (.env discovery), AES-256-GCM crypto, logging
+│   ├── doctor.py     # installation diagnostics
+│   ├── app.py        # serve: WebDAV first, Telegram reconnect in background
+│   └── cli.py        # telebotdrive CLI (serve/token/ls/put/get/stats/sync/
+│                     # check/doctor/mount-info)
 ├── scripts/
-│   ├── mount_windows.ps1
-│   ├── mount_linux.sh
-│   └── smoke_test.py # live end-to-end test
-├── tests/            # 63 offline tests (pytest)
+│   ├── quickstart_windows.bat   # one-command setup + start + mount
+│   ├── start-teledrive.bat      # daily start (proxy wait → server → mount)
+│   ├── stop-teledrive.bat       # targeted stop (mount + server)
+│   ├── install-autostart.bat    # Startup-folder shortcut (--uninstall)
+│   ├── quickstart_linux.sh      # one-command setup + start + mount
+│   ├── start-teledrive.sh       # daily start (--no-mount supported)
+│   ├── stop-teledrive.sh        # targeted stop
+│   ├── install-systemd.sh       # systemd --user unit (auto-start)
+│   ├── mount_windows.ps1        # rclone main / net use experimental
+│   ├── mount_linux.sh           # rclone+FUSE / davfs2, --install-service
+│   └── smoke_test.py            # live end-to-end test
+├── tests/            # offline tests (pytest)
 ├── requirements.txt
 ├── pyproject.toml
 ├── .env.example
