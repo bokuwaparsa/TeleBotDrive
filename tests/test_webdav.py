@@ -359,3 +359,55 @@ def test_webdav_listing_includes_bot_uploaded_file(dav_env):
             await server.stop()
 
     run(go())
+
+
+def test_get_range_requests(dav_env):
+    """rclone needs HTTP Range (206) support to read large files."""
+    env, server = dav_env
+    env.storage.chunk_size = 256 * 1024
+    data = bytes((i * 7) % 256 for i in range(600 * 1024))
+    run(env.storage.upload("/docs/range.bin", data))
+
+    async def go():
+        await server.start()
+        try:
+            headers = _auth()
+            url = _base(server) + "/docs/range.bin"
+            async with aiohttp.ClientSession() as s:
+                # mid-file range crossing a part boundary
+                start, end = 256 * 1024 - 10, 256 * 1024 + 9
+                h = dict(headers, Range=f"bytes={start}-{end}")
+                async with s.get(url, headers=h) as r:
+                    assert r.status == 206
+                    assert r.headers["Content-Range"] == \
+                        f"bytes {start}-{end}/{len(data)}"
+                    assert r.headers["Content-Length"] == "20"
+                    assert await r.read() == data[start:end + 1]
+                # open-ended range
+                h = dict(headers, Range="bytes=512000-")
+                async with s.get(url, headers=h) as r:
+                    assert r.status == 206
+                    assert await r.read() == data[512000:]
+                # suffix range
+                h = dict(headers, Range="bytes=-100")
+                async with s.get(url, headers=h) as r:
+                    assert r.status == 206
+                    assert await r.read() == data[-100:]
+                # unsatisfiable range -> 416
+                h = dict(headers, Range=f"bytes={len(data)}-")
+                async with s.get(url, headers=h) as r:
+                    assert r.status == 416
+                    assert r.headers["Content-Range"] == \
+                        f"bytes */{len(data)}"
+                # plain GET stays a full 200 and advertises ranges
+                async with s.get(url, headers=headers) as r:
+                    assert r.status == 200
+                    assert r.headers["Accept-Ranges"] == "bytes"
+                    assert await r.read() == data
+                async with s.head(url, headers=headers) as r:
+                    assert r.status == 200
+                    assert r.headers["Accept-Ranges"] == "bytes"
+        finally:
+            await server.stop()
+
+    run(go())

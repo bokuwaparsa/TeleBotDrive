@@ -288,6 +288,80 @@ class TelegramStorage:
         async for blob in self._iter_node(node, node["name"] or "/"):
             yield blob
 
+    async def download_range_by_node(self, node, start: int,
+                                     end: int) -> AsyncIterator[bytes]:
+        """Stream only bytes ``start..end`` (inclusive) of a file node.
+
+        Used by WebDAV HTTP Range requests (rclone needs them to read large
+        files). Only parts that overlap the range are fetched; the bytes
+        before the range inside the first part are skipped. Encrypted parts
+        are decrypted whole and then sliced.
+        """
+        refs = self.index.message_refs(node)
+        if not refs:
+            if node["size"] == 0 and not node["chunked"]:
+                return
+            raise StorageError(
+                f"{node['name'] or '/'} has no stored messages (part deleted "
+                "from the channel?)")
+        encrypted_flag = bool(node["encrypted"])
+        pos = 0
+        for ref in refs:
+            psize = ref["size"] or 0
+            p_start = pos
+            p_end = pos + psize - 1
+            pos += psize
+            if p_end < start:
+                continue
+            if p_start > end:
+                break
+            lo = max(start, p_start) - p_start
+            hi = min(end, p_end) - p_start
+            async for piece in self._iter_part_range(
+                    ref, encrypted_flag, lo, hi - lo + 1):
+                yield piece
+
+    async def _iter_part_range(self, ref, encrypted_flag: bool,
+                               skip: int, want: int):
+        fid = ref["file_id"]
+        part_idx = ref["part"]
+        if not fid:
+            raise StorageError(
+                "missing file_id for a stored part (was it deleted from "
+                "the channel?)")
+        if want <= 0:
+            return
+        if not encrypted_flag and not self.crypto.enabled:
+            stream = self.client.download_file(fid)
+            remaining_skip = skip
+            remaining = want
+            try:
+                async for chunk in stream:
+                    if remaining_skip:
+                        if len(chunk) <= remaining_skip:
+                            remaining_skip -= len(chunk)
+                            continue
+                        chunk = chunk[remaining_skip:]
+                        remaining_skip = 0
+                    if len(chunk) > remaining:
+                        chunk = chunk[:remaining]
+                    remaining -= len(chunk)
+                    yield chunk
+                    if remaining <= 0:
+                        break
+            finally:
+                await stream.aclose()
+            return
+        buf = bytearray()
+        async for chunk in self.client.download_file(fid):
+            buf.extend(chunk)
+        blob = bytes(buf)
+        if CryptoBox.is_encrypted(blob) or self.crypto.enabled:
+            blob = self.crypto.decrypt(blob, part_idx)
+        piece = blob[skip:skip + want]
+        if piece:
+            yield piece
+
     async def _iter_node(self, node, label: str):
         refs = self.index.message_refs(node)
         if not refs:

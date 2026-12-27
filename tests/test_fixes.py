@@ -501,8 +501,10 @@ def test_shell_scripts_syntax_and_no_hardcoded_paths():
             text = p.read_text(encoding="utf-8", errors="replace")
             for bad in forbidden:
                 assert bad not in text, f"{p.name} hardcodes {bad}"
-    for p in sh_files:
-        assert p.stat().st_mode & 0o111, f"{p.name} is not executable"
+    import sys as _sys
+    if _sys.platform != "win32":
+        for p in sh_files:
+            assert p.stat().st_mode & 0o111, f"{p.name} is not executable"
 
 
 def test_scripts_ascii_and_line_endings():

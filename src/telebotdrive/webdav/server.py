@@ -109,9 +109,14 @@ class WebDAVServer:
             except Exception:
                 return False
             _user, _, password = decoded.partition(":")
-            return hmac.compare_digest(password, self.token)
+            # compare_digest on str requires both operands to be ASCII;
+            # encode to bytes so non-ASCII input degrades to a normal
+            # 401 instead of crashing the request handler
+            return hmac.compare_digest(password.encode("utf-8", "replace"),
+                                      self.token.encode("utf-8", "replace"))
         if auth.startswith("Bearer "):
-            return hmac.compare_digest(auth[7:].strip(), self.token)
+            return hmac.compare_digest(auth[7:].strip().encode("utf-8", "replace"),
+                                      self.token.encode("utf-8", "replace"))
         return False
 
     # ------------------------------------------------------------------ paths
@@ -197,17 +202,38 @@ class WebDAVServer:
         total = node["size"]
         mime = node["mime"] or (
             mimetypes.guess_type(node["name"])[0] or "application/octet-stream")
-        resp = web.StreamResponse(status=200, headers={
+        byte_range = _parse_range(request.headers.get("Range"), total)
+        if byte_range is False:
+            return web.Response(status=416, headers={
+                "Content-Range": f"bytes */{total}",
+                "Accept-Ranges": "bytes",
+            })
+        if byte_range is None:
+            status, start, end = 200, 0, total - 1
+        else:
+            status = 206
+            start, end = byte_range
+        length = end - start + 1 if total > 0 else 0
+        headers = {
             "Content-Type": mime,
-            "Content-Length": str(total),
+            "Content-Length": str(length),
             "ETag": self._etag(node),
             "Last-Modified": _http_date(_parse_iso(node["modified_at"])),
-            "Accept-Ranges": "none",
-        })
+            "Accept-Ranges": "bytes",
+        }
+        if status == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+        resp = web.StreamResponse(status=status, headers=headers)
         await resp.prepare(request)
         try:
-            async for chunk in self.storage.download_stream_by_node(node):
-                await resp.write(chunk)
+            if total > 0:
+                if status == 206:
+                    stream = self.storage.download_range_by_node(
+                        node, start, end)
+                else:
+                    stream = self.storage.download_stream_by_node(node)
+                async for chunk in stream:
+                    await resp.write(chunk)
         except (ConnectionResetError, asyncio.CancelledError):
             return resp
         except Exception as exc:
@@ -232,6 +258,7 @@ class WebDAVServer:
             "Content-Length": str(node["size"]),
             "ETag": self._etag(node),
             "Last-Modified": _http_date(_parse_iso(node["modified_at"])),
+            "Accept-Ranges": "bytes",
         })
 
     def _etag(self, node) -> str:
@@ -507,6 +534,43 @@ def _join(base: str, name: str) -> str:
     if base == "/":
         return "/" + name
     return base.rstrip("/") + "/" + name
+
+
+_RANGE_RE = re.compile(
+    r"^bytes\s*=\s*(?P<start>\d*)-(?P<end>\d*)$", re.IGNORECASE)
+
+
+def _parse_range(header: str, total: int):
+    """Parse a single HTTP Range header against a file of ``total`` bytes.
+
+    Returns (start, end) inclusive, None when the header is absent or must
+    be ignored (multi-range, garbage), and False when it is unsatisfiable
+    (the caller answers 416).
+    """
+    if not header:
+        return None
+    m = _RANGE_RE.match(header.strip())
+    if not m:
+        return None
+    raw_start, raw_end = m.group("start"), m.group("end")
+    if not raw_start and not raw_end:
+        return None
+    if not raw_start:
+        suffix = int(raw_end)
+        if suffix <= 0 or total == 0:
+            return False
+        start = max(0, total - suffix)
+        end = total - 1
+    else:
+        start = int(raw_start)
+        end = int(raw_end) if raw_end else total - 1
+    if start >= total:
+        return False
+    if end >= total:
+        end = total - 1
+    if end < start:
+        return None
+    return start, end
 
 
 _CONTENT_RANGE_RE = re.compile(
