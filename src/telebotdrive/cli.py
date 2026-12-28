@@ -3,7 +3,7 @@
     telebotdrive serve          run the bot + WebDAV server
     telebotdrive token          show/create the per-session WebDAV token
     telebotdrive ls <path>      list the index from the shell
-    telebotdrive put <local> <vpath>    upload a local file
+    telebotdrive put [--force] <local> <vpath>    upload a local file
     telebotdrive get <vpath> <local>    download a file
     telebotdrive stats          index statistics
     telebotdrive sync           rebuild index from the pinned mirror
@@ -100,36 +100,51 @@ def cmd_put(args) -> int:
     if not src.is_file():
         print(f"no such file: {src}", file=sys.stderr)
         return 1
-    from .index.db import IndexDB
+    from .index.db import IndexDB, BadPathError
     from .bot.client import TelegramClient
     from .storage.storage import TelegramStorage
     from .utils.crypto import CryptoBox
     idx = IndexDB(cfg.db_path, cfg.channel_id)
-    client = TelegramClient(cfg.bot_token, cfg.api_base, cfg.download_base,
-                            proxy=cfg.proxy)
-    crypto = CryptoBox(cfg.encryption_key if cfg.encrypt else "")
-    storage = TelegramStorage(client, idx, cfg.channel_id, cfg.chunk_size,
-                              crypto)
-
-    async def run():
+    try:
         try:
-            def reader():
-                with open(src, "rb") as f:
-                    while True:
-                        chunk = f.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        yield chunk
-            node = await storage.upload(args.vpath, reader(),
-                                        parents=True)
-            print(f"stored {args.vpath} ({node['size']} bytes, "
-                  f"{node['part_count'] or 1} part(s))")
-        finally:
-            await client.close()
-            idx.close()
+            vpath = idx.normalize(args.vpath)
+            existing = idx.resolve(vpath)
+        except BadPathError as exc:
+            print(f"bad path: {exc}", file=sys.stderr)
+            return 1
+        if existing is not None:
+            if existing["is_dir"]:
+                print(f"directory exists at {vpath}", file=sys.stderr)
+                return 1
+            if not args.force:
+                print(f"already exists: {vpath} (use --force to replace)",
+                      file=sys.stderr)
+                return 1
+        client = TelegramClient(cfg.bot_token, cfg.api_base,
+                                cfg.download_base, proxy=cfg.proxy)
+        crypto = CryptoBox(cfg.encryption_key if cfg.encrypt else "")
+        storage = TelegramStorage(client, idx, cfg.channel_id, cfg.chunk_size,
+                                  crypto)
 
-    asyncio.run(run())
-    return 0
+        async def run():
+            try:
+                def reader():
+                    with open(src, "rb") as f:
+                        while True:
+                            chunk = f.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            yield chunk
+                node = await storage.upload(vpath, reader(), parents=True)
+                print(f"stored {vpath} ({node['size']} bytes, "
+                      f"{node['part_count'] or 1} part(s))")
+            finally:
+                await client.close()
+
+        asyncio.run(run())
+        return 0
+    finally:
+        idx.close()
 
 
 def cmd_get(args) -> int:
@@ -288,6 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("put", help="upload a local file")
     sp.add_argument("local")
     sp.add_argument("vpath")
+    sp.add_argument("--force", action="store_true",
+                    help="replace the file if it already exists")
     sp.set_defaults(func=cmd_put)
 
     sp = sub.add_parser("get", help="download a file")
