@@ -580,3 +580,60 @@ def test_windows_scripts_exist_and_structured():
     assert "& $rclone obscure $token" in ps1      # fixed call operator
     assert "Get-EnvValue" in ps1                  # .env aware
     assert '"*mount telebotdrive*"' in ps1        # targeted unmount kill
+
+
+def test_mirror_sync_keeps_newer_remote_file(tmp_path):
+    """A machine restarting with an old local index must adopt the newer
+    pinned dump instead of pushing its stale state over it (the first
+    version of the periodic sync did exactly that, losing new files from
+    the mirror and then rolling the other machine back too)."""
+    from types import SimpleNamespace
+
+    from conftest import FAKE_CHAT
+    from telebotdrive.app import TeleBotDriveApp
+    from telebotdrive.storage.mirror import IndexMirror
+
+    a = Env(tmp_path / "a")
+    b = Env(tmp_path / "b")
+    # both "machines" share one fake Telegram channel
+    b.client = a.client
+    b.mirror.client = a.client
+    b.storage.client = a.client
+    try:
+        run(a.storage.upload("/from_a.txt", b"one", parents=True))
+        run(a.mirror.push())
+        # machine B boots and restores the pinned dump
+        data = run(b.mirror.pull())
+        b.index.restore(data, backup=False)
+        b.mirror.mark_adopted(data)
+        app_a = SimpleNamespace(cfg=SimpleNamespace(channel_id=FAKE_CHAT),
+                                mirror=a.mirror, index=a.index)
+        app_b = SimpleNamespace(cfg=SimpleNamespace(channel_id=FAKE_CHAT),
+                                mirror=b.mirror, index=b.index)
+        # A uploads a second file and its sync tick pushes it
+        run(a.storage.upload("/from_a2.txt", b"two", parents=True))
+        run(TeleBotDriveApp._sync_from_mirror(app_a))
+        # B restarts (new process: fresh mirror object, same local db)
+        b.mirror = IndexMirror(b.client, b.index, FAKE_CHAT, debounce_s=0.0)
+        app_b.mirror = b.mirror
+        run(TeleBotDriveApp._sync_from_mirror(app_b))
+        assert b.index.resolve("/from_a2.txt") is not None
+        # A's next tick must not roll back to B's old dump
+        run(TeleBotDriveApp._sync_from_mirror(app_a))
+        assert a.index.resolve("/from_a2.txt") is not None
+        assert a.index.resolve("/from_a.txt") is not None
+        dump = run(b.mirror.pull())
+        names = set()
+
+        def walk(n):
+            if n.get("d"):
+                for k in n.get("k") or []:
+                    walk(k)
+            else:
+                names.add(n["n"])
+
+        walk(dump["tree"])
+        assert names == {"from_a.txt", "from_a2.txt"}
+    finally:
+        a.close()
+        b.close()

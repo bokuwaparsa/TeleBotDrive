@@ -69,7 +69,6 @@ class TeleBotDriveApp:
         self._stop = asyncio.Event()
         self._offset = 0
         self._sync_task = None
-        self._last_mirror_version = None
 
     # -------------------------------------------------------------- assembly
     async def setup(self) -> None:
@@ -255,11 +254,7 @@ class TeleBotDriveApp:
                 return
             count = self.index.restore(data, backup=True)
             # the restored dump is our new baseline: never re-push it
-            self.mirror._pushed_version = self.index.index_version
-            try:
-                self._last_mirror_version = int(data.get("index_version", 0))
-            except (TypeError, ValueError):
-                self._last_mirror_version = 0
+            self.mirror.mark_adopted(data)
             print(f"  ↺ restored index from pinned mirror ({count} files)",
               flush=True)
         except Exception as exc:
@@ -286,37 +281,49 @@ class TeleBotDriveApp:
                 log.debug("mirror sync failed: %s", exc)
 
     async def _sync_from_mirror(self) -> None:
-        """Pull the pinned index dump and adopt it when it changed.
+        """Pull the pinned index dump and adopt it when another machine
+        changed it.
 
-        Local changes are flushed (pushed) first so a pull can never
-        overwrite newer local state. The mirror baseline is tracked so an
-        unchanged channel costs one getChat + one small download per tick
-        and no re-restore.
+        Pushes happen only when the local index changed since the last
+        push/adopt (tracked through the ``mirror_local_version`` meta key),
+        so a machine restarting with an old local index adopts the newer
+        pinned dump instead of pushing its stale state over it. When both
+        sides changed, the local change is pushed first (last writer wins).
+        Dumps carry a unique ``saved_at`` stamp, so version numbers from
+        different machines can not collide; an unchanged channel costs one
+        getChat + one small download per tick and no re-restore.
         """
         if not self.cfg.channel_id:
             return
-        if self.mirror._pushed_version != self.index.index_version:
+        data = await self.mirror.pull()
+        local_dirty = self.mirror.has_local_changes()
+        seen = self.index.get_meta("mirror_saved_at")
+        if not seen and data and not local_dirty:
+            # upgraded db without a baseline: adopt the remote dump only
+            # when its version is newer than the local index
+            try:
+                remote_ver = int(data.get("index_version", 0))
+            except (TypeError, ValueError):
+                remote_ver = 0
+            local_dirty = remote_ver <= self.index.index_version
+        stats = self.index.stats()
+        has_local = bool(stats["files"] or stats["directories"])
+        if local_dirty or (data is None and has_local):
             try:
                 await self.mirror.push()
-                self._last_mirror_version = self.index.index_version
             except Exception as exc:
                 log.debug("mirror push before sync failed: %s", exc)
-                return
-        data = await self.mirror.pull()
+            return
         if not data:
             return
-        try:
-            ver = int(data.get("index_version", 0))
-        except (TypeError, ValueError):
-            ver = 0
-        if ver == self._last_mirror_version:
+        remote_at = self.mirror._dump_stamp(data)
+        if remote_at == seen:
             return  # channel unchanged since the last sync
         count = self.index.restore(data, backup=False)
         # restored state == what is pinned: baseline it, never re-push
-        self.mirror._pushed_version = self.index.index_version
-        self._last_mirror_version = ver
+        self.mirror.mark_adopted(data)
         print(f"  ⟳ synced index from channel mirror ({count} files, "
-              f"v{ver})", flush=True)
+              f"{remote_at})", flush=True)
 
 
 async def serve(cfg: Config) -> None:
