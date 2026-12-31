@@ -390,9 +390,16 @@ TELEBOTDRIVE_ENCRYPTION_KEY=a-long-passphrase-only-you-know
   from the pinned dump automatically. A safety backup
   (`index.db.pre-restore.bak`) is written before every restore.
 - **Multi-machine:** point a second machine at the same bot token + channel;
-  it adopts the pinned index on first start. Any machine can push the index
-  with `telebotdrive sync`'s counterpart — changes are mirrored out
-  automatically while `serve` runs.
+  it adopts the pinned index on first start. While `serve` runs, the machine
+  both mirrors its own changes out **and** automatically pulls newer pinned
+  dumps every `TELEBOTDRIVE_SYNC_INTERVAL` seconds (default 60, `0` to
+  disable), so files created elsewhere — e.g. through
+  [TeleDriveWeb](https://github.com/bokuwaparsa/TeleDriveWeb/) — appear on
+  this machine without manual `/sync`. Unchanged channels cost one
+  `getChat` per tick. Local edits are always flushed before a pull, so a
+  sync never overwrites newer local work (near-simultaneous edits on two
+  machines remain last-writer-wins; deletions made on another machine are
+  adopted, deletions made locally win until the other machine syncs).
 - Disable with `TELEBOTDRIVE_INDEX_MIRROR=0`.
 
 ## CLI reference

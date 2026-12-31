@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -67,6 +68,8 @@ class TeleBotDriveApp:
         self.router = None
         self._stop = asyncio.Event()
         self._offset = 0
+        self._sync_task = None
+        self._last_mirror_version = None
 
     # -------------------------------------------------------------- assembly
     async def setup(self) -> None:
@@ -121,6 +124,7 @@ class TeleBotDriveApp:
         self._register_signals()
 
         self._poller_task = asyncio.ensure_future(self._poll_loop())
+        self._sync_task = asyncio.ensure_future(self._mirror_sync_loop())
         try:
             await self._stop.wait()
         finally:
@@ -162,6 +166,12 @@ class TeleBotDriveApp:
 
     async def shutdown(self) -> None:
         log.info("shutting down…")
+        if getattr(self, "_sync_task", None):
+            self._sync_task.cancel()
+            try:
+                await self._sync_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if getattr(self, "_poller_task", None):
             self._poller_task.cancel()
             try:
@@ -240,11 +250,73 @@ class TeleBotDriveApp:
         if stats["files"] or stats["directories"]:
             return
         try:
-            count = await self.mirror.restore(backup=True)
+            data = await self.mirror.pull()
+            if not data:
+                return
+            count = self.index.restore(data, backup=True)
+            # the restored dump is our new baseline: never re-push it
+            self.mirror._pushed_version = self.index.index_version
+            try:
+                self._last_mirror_version = int(data.get("index_version", 0))
+            except (TypeError, ValueError):
+                self._last_mirror_version = 0
             print(f"  ↺ restored index from pinned mirror ({count} files)",
               flush=True)
         except Exception as exc:
             log.debug("no mirror to restore: %s", exc)
+
+    # ---------------------------------------------------------- mirror sync
+    async def _mirror_sync_loop(self) -> None:
+        """Periodically adopt changes other machines pinned to the channel
+        mirror (multi-machine sync). TELEBOTDRIVE_SYNC_INTERVAL=0 disables.
+        """
+        try:
+            interval = int(os.environ.get("TELEBOTDRIVE_SYNC_INTERVAL",
+                                          "60").strip() or "60")
+        except ValueError:
+            interval = 60
+        if interval <= 0:
+            return
+        while not self._stop.is_set():
+            if not await self._sleep_or_stop(interval):
+                return
+            try:
+                await self._sync_from_mirror()
+            except Exception as exc:
+                log.debug("mirror sync failed: %s", exc)
+
+    async def _sync_from_mirror(self) -> None:
+        """Pull the pinned index dump and adopt it when it changed.
+
+        Local changes are flushed (pushed) first so a pull can never
+        overwrite newer local state. The mirror baseline is tracked so an
+        unchanged channel costs one getChat + one small download per tick
+        and no re-restore.
+        """
+        if not self.cfg.channel_id:
+            return
+        if self.mirror._pushed_version != self.index.index_version:
+            try:
+                await self.mirror.push()
+                self._last_mirror_version = self.index.index_version
+            except Exception as exc:
+                log.debug("mirror push before sync failed: %s", exc)
+                return
+        data = await self.mirror.pull()
+        if not data:
+            return
+        try:
+            ver = int(data.get("index_version", 0))
+        except (TypeError, ValueError):
+            ver = 0
+        if ver == self._last_mirror_version:
+            return  # channel unchanged since the last sync
+        count = self.index.restore(data, backup=False)
+        # restored state == what is pinned: baseline it, never re-push
+        self.mirror._pushed_version = self.index.index_version
+        self._last_mirror_version = ver
+        print(f"  ⟳ synced index from channel mirror ({count} files, "
+              f"v{ver})", flush=True)
 
 
 async def serve(cfg: Config) -> None:
